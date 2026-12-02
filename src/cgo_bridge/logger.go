@@ -27,9 +27,7 @@ import (
 
 //export UniLog_LogWithMetadata
 func UniLog_LogWithMetadata(handle uintptr, level int, msg, file, line, function, module *C.char) {
-	facadeMu.RLock()
-	session, ok := facadeStore[handle]
-	facadeMu.RUnlock()
+	session, ok := getSession(handle)
 
 	lvl := logger_models.Level(level)
 	if !ok || session.Logger == nil || lvl < session.Logger.GetLevel() {
@@ -51,10 +49,7 @@ func UniLog_LogWithMetadata(handle uintptr, level int, msg, file, line, function
 
 //export UniLog_SetLevel
 func UniLog_SetLevel(handle uintptr, level int) {
-	facadeMu.RLock()
-	session, ok := facadeStore[handle]
-	facadeMu.RUnlock()
-
+	session, ok := getSession(handle)
 	if ok && session.Logger != nil {
 		session.Logger.SetLevel(logger_models.Level(level))
 	}
@@ -64,10 +59,7 @@ func UniLog_SetLevel(handle uintptr, level int) {
 
 //export UniLog_GetLevel
 func UniLog_GetLevel(handle uintptr) int {
-	facadeMu.RLock()
-	session, ok := facadeStore[handle]
-	facadeMu.RUnlock()
-
+	session, ok := getSession(handle)
 	if ok && session.Logger != nil {
 		return int(session.Logger.GetLevel())
 	}
@@ -78,10 +70,7 @@ func UniLog_GetLevel(handle uintptr) int {
 
 //export UniLog_AddMetadata
 func UniLog_AddMetadata(handle uintptr, key, value *C.char) {
-	facadeMu.RLock()
-	session, ok := facadeStore[handle]
-	facadeMu.RUnlock()
-
+	session, ok := getSession(handle)
 	if ok && session.Logger != nil {
 		session.Logger.AddMetadata(C.GoString(key), C.GoString(value))
 	}
@@ -91,10 +80,7 @@ func UniLog_AddMetadata(handle uintptr, key, value *C.char) {
 
 //export UniLog_SetMetadata
 func UniLog_SetMetadata(handle uintptr, jsonMetadata *C.char) {
-	facadeMu.RLock()
-	session, ok := facadeStore[handle]
-	facadeMu.RUnlock()
-
+	session, ok := getSession(handle)
 	if ok && session.Logger != nil {
 		var metadata map[string]string
 		if err := json.Unmarshal([]byte(C.GoString(jsonMetadata)), &metadata); err == nil {
@@ -107,11 +93,11 @@ func UniLog_SetMetadata(handle uintptr, jsonMetadata *C.char) {
 
 //export UniLog_Flush
 func UniLog_Flush(handle uintptr) {
-	facadeMu.RLock()
-	_, ok := facadeStore[handle]
-	facadeMu.RUnlock()
-
-	if ok {
-		// Flushes active buffer if supported
+	session, ok := getSession(handle)
+	if !ok || session.Logger == nil {
+		return
+	}
+	if fl, ok := session.Logger.(interface{ Flush() error }); ok {
+		_ = fl.Flush()
 	}
 }

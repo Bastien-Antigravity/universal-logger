@@ -40,16 +40,13 @@ func internalNotificationPump(handle uintptr, notifQueue <-chan *utils.NotifMess
 			continue
 		}
 
-		facadeMu.RLock()
-		session, ok := facadeStore[handle]
-		var cbPtr unsafe.Pointer
-		if ok && session != nil {
-			cbPtr = session.NotifCallback
-		}
-		facadeMu.RUnlock()
+		session, ok := getSession(handle)
 		if !ok {
 			return
 		}
+		session.mu.Lock()
+		cbPtr := session.NotifCallback
+		session.mu.Unlock()
 
 		callback := C.UniLogNotifCallback(cbPtr)
 		if callback == nil {
@@ -77,25 +74,23 @@ func internalNotificationPump(handle uintptr, notifQueue <-chan *utils.NotifMess
 
 //export UniLog_RegisterNotifCallback
 func UniLog_RegisterNotifCallback(handle uintptr, callback C.UniLogNotifCallback) {
-	facadeMu.Lock()
-	session, ok := facadeStore[handle]
+	session, ok := getSession(handle)
 	if !ok || session.Logger == nil {
-		facadeMu.Unlock()
 		return
 	}
 
 	queue := session.Logger.GetNotifQueue()
 	if queue == nil {
-		facadeMu.Unlock()
 		return
 	}
 
+	session.mu.Lock()
 	session.NotifCallback = unsafe.Pointer(callback)
 	shouldStart := !session.NotifPumpStarted
 	if shouldStart {
 		session.NotifPumpStarted = true
 	}
-	facadeMu.Unlock()
+	session.mu.Unlock()
 
 	if shouldStart {
 		go internalNotificationPump(handle, queue)

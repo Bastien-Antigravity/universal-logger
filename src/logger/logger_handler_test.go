@@ -18,6 +18,9 @@ package logger_test
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -28,6 +31,8 @@ import (
 	flex_models "github.com/Bastien-Antigravity/flexible-logger/src/models"
 	flex_notifier "github.com/Bastien-Antigravity/flexible-logger/src/notifier"
 	flex_profiles "github.com/Bastien-Antigravity/flexible-logger/src/profiles"
+	flex_serializers "github.com/Bastien-Antigravity/flexible-logger/src/serializers"
+	flex_sink "github.com/Bastien-Antigravity/flexible-logger/src/sink"
 	"github.com/Bastien-Antigravity/universal-logger/src/interfaces"
 	"github.com/Bastien-Antigravity/universal-logger/src/logger"
 	"github.com/Bastien-Antigravity/universal-logger/src/utils"
@@ -476,4 +481,49 @@ func TestUniLog_Close_UnbindsNotifQueueWithoutPanic(t *testing.T) {
 	ul.Close()
 	// Calling Warning after Close must not panic on a closed OwnedNotifChan
 	ul.Warning("post-close warning should not panic")
+}
+
+// -----------------------------------------------------------------------------
+
+func TestUniLog_Flush_DrainsAsyncSinkWithoutClosing(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "unilog_flush.log")
+	rfw, err := flex_sink.NewRollingFileWriter(logPath, 1024*1024, 2)
+	if err != nil {
+		t.Fatalf("NewRollingFileWriter failed: %v", err)
+	}
+	ws := flex_sink.NewWriterSink(rfw, flex_serializers.NewTextSerializer())
+	asyncSink := flex_sink.NewAsyncSink(ws, 128)
+	flexEngine := flex_factory.CreateLogEngine("unilog-flush-test", flex_models.LevelInfo, asyncSink, false, 0).(*flex_engine.LogEngine)
+
+	ul := logger.NewUniLog(flexEngine)
+	defer ul.Close()
+
+	for i := 0; i < 25; i++ {
+		ul.Info("unilog-msg-%02d", i)
+	}
+
+	if err := ul.Flush(); err != nil {
+		t.Fatalf("UniLog.Flush failed: %v", err)
+	}
+
+	raw, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile failed: %v", err)
+	}
+	if !strings.Contains(string(raw), "unilog-msg-24") {
+		t.Fatalf("Expected all flushed messages in %s, got:\n%s", logPath, string(raw))
+	}
+
+	// Logger must remain usable after Flush()
+	ul.Error("post-flush-error")
+	if err := ul.Flush(); err != nil {
+		t.Fatalf("Second UniLog.Flush failed: %v", err)
+	}
+	raw2, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("ReadFile after second flush failed: %v", err)
+	}
+	if !strings.Contains(string(raw2), "post-flush-error") {
+		t.Fatalf("Expected post-flush-error after second Flush")
+	}
 }

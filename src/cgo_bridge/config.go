@@ -40,10 +40,7 @@ var vbaBufferMu sync.Mutex
 
 //export UniLog_Config_Get_Safe
 func UniLog_Config_Get_Safe(handle uintptr, section, key *C.char) *C.char {
-	facadeMu.RLock()
-	session, ok := facadeStore[handle]
-	facadeMu.RUnlock()
-
+	session, ok := getSession(handle)
 	if !ok || session.Config == nil {
 		return nil
 	}
@@ -71,10 +68,7 @@ func UniLog_Config_Get_Safe(handle uintptr, section, key *C.char) *C.char {
 
 //export UniLog_Config_Get
 func UniLog_Config_Get(handle uintptr, section, key *C.char) *C.char {
-	facadeMu.RLock()
-	session, ok := facadeStore[handle]
-	facadeMu.RUnlock()
-
+	session, ok := getSession(handle)
 	if !ok || session.Config == nil {
 		return nil
 	}
@@ -90,10 +84,7 @@ func UniLog_Config_Get(handle uintptr, section, key *C.char) *C.char {
 
 //export UniLog_Config_Set
 func UniLog_Config_Set(handle uintptr, section, key, value *C.char) {
-	facadeMu.RLock()
-	session, ok := facadeStore[handle]
-	facadeMu.RUnlock()
-
+	session, ok := getSession(handle)
 	if ok && session.Config != nil {
 		// We ignore the error here as the C boundary is void
 		_ = session.Config.SetConfig(C.GoString(section), C.GoString(key), C.GoString(value))
@@ -104,10 +95,7 @@ func UniLog_Config_Set(handle uintptr, section, key, value *C.char) {
 
 //export UniLog_OnConfigUpdate
 func UniLog_OnConfigUpdate(handle uintptr, cb C.config_update_cb) {
-	facadeMu.RLock()
-	session, ok := facadeStore[handle]
-	facadeMu.RUnlock()
-
+	session, ok := getSession(handle)
 	if !ok || session.Config == nil {
 		return
 	}

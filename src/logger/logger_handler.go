@@ -300,6 +300,27 @@ func (s *UniLog) Unwrap() any {
 
 // -----------------------------------------------------------------------------
 
+// Flush drains any buffered log entries to the underlying sink without closing the logger.
+func (s *UniLog) Flush() error {
+	if s.Logger == nil {
+		return nil
+	}
+	type flusher interface {
+		Flush() error
+	}
+	if fl, ok := s.Logger.(flusher); ok {
+		return fl.Flush()
+	}
+	if unwrapper, ok := s.Logger.(interface{ Unwrap() any }); ok {
+		if fl, ok := unwrapper.Unwrap().(flusher); ok {
+			return fl.Flush()
+		}
+	}
+	return nil
+}
+
+// -----------------------------------------------------------------------------
+
 // Close closes the underlying logger idempotently and unbinds local notification queues safely.
 func (s *UniLog) Close() {
 	s.closeOnce.Do(func() {

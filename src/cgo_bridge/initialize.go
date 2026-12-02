@@ -21,6 +21,7 @@ import "C"
 import (
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/Bastien-Antigravity/universal-logger/src/bootstrap"
@@ -33,6 +34,7 @@ import (
 
 // FacadeSession holds the state for a single library instantiation.
 type FacadeSession struct {
+	mu               sync.Mutex
 	Config           *config.DistConfig
 	Logger           interfaces.Logger
 	OwnsConfig       bool
@@ -43,11 +45,23 @@ type FacadeSession struct {
 }
 
 var (
-	facadeMu    sync.RWMutex
-	facadeStore = make(map[uintptr]*FacadeSession)
-	// Start at a high base to avoid collisions with distributed-config IDs (which start at 1)
-	facadeId uintptr = 0x10000
+	facadeSessions sync.Map
+	nextFacadeID   atomic.Uintptr
 )
+
+func init() {
+	// Start at a high base to avoid collisions with distributed-config IDs (which start at 1)
+	nextFacadeID.Store(0xFFFF)
+}
+
+func getSession(handle uintptr) (*FacadeSession, bool) {
+	val, ok := facadeSessions.Load(handle)
+	if !ok || val == nil {
+		return nil, false
+	}
+	session, valid := val.(*FacadeSession)
+	return session, valid && session != nil
+}
 
 func main() {}
 
@@ -75,11 +89,9 @@ func UniLog_Init(appName, configProfile, loggerProfile *C.char, logLevel C.int, 
 	var existingCfg *config.DistConfig
 	if configHandle != 0 {
 		// 1. First, check if it's one of OUR handles (from UniLog_Init or UniLog_Config_New)
-		facadeMu.RLock()
-		if session, ok := facadeStore[configHandle]; ok && session.Config != nil {
+		if session, ok := getSession(configHandle); ok && session.Config != nil {
 			existingCfg = session.Config
 		}
-		facadeMu.RUnlock()
 
 		// 2. If not found, check if it's a handle from the distributed-config bridge
 		if existingCfg == nil {
@@ -95,16 +107,12 @@ func UniLog_Init(appName, configProfile, loggerProfile *C.char, logLevel C.int, 
 
 	cfg, log := bootstrap.Init(name, cfgProf, logProf, logger_models.Level(logLevel).String(), useLocalNotifier != 0, existingCfg)
 
-	facadeMu.Lock()
-	defer facadeMu.Unlock()
-
-	id := facadeId
-	facadeStore[id] = &FacadeSession{
+	id := nextFacadeID.Add(1)
+	facadeSessions.Store(id, &FacadeSession{
 		Config:     cfg,
 		Logger:     log,
 		OwnsConfig: existingCfg == nil,
-	}
-	facadeId++
+	})
 	return id
 }
 
@@ -112,14 +120,12 @@ func UniLog_Init(appName, configProfile, loggerProfile *C.char, logLevel C.int, 
 
 //export UniLog_Close
 func UniLog_Close(handle uintptr) {
-	facadeMu.Lock()
-	session, ok := facadeStore[handle]
-	if ok {
-		delete(facadeStore, handle)
+	val, ok := facadeSessions.LoadAndDelete(handle)
+	if !ok || val == nil {
+		return
 	}
-	facadeMu.Unlock()
-
-	if ok && session != nil {
+	session, valid := val.(*FacadeSession)
+	if valid && session != nil {
 		if session.Logger != nil {
 			session.Logger.Close()
 		}

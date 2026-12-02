@@ -45,33 +45,36 @@ import (
 //
 //export UniLog_RegisterVBAWindow
 func UniLog_RegisterVBAWindow(handle uintptr, hwnd uintptr, msgId uint32) {
-	facadeMu.Lock()
-	defer facadeMu.Unlock()
-
-	if session, ok := facadeStore[handle]; ok {
-		session.VbaHwnd = hwnd
-		session.VbaMsgId = msgId
+	session, ok := getSession(handle)
+	if !ok {
+		return
 	}
+	session.mu.Lock()
+	session.VbaHwnd = hwnd
+	session.VbaMsgId = msgId
+	session.mu.Unlock()
 }
 
 // dispatchConfigurationUpdate handles the logic of routing a configuration
 // update to the correct destination (VBA Message Pump and/or Standard FFI Callback).
 func dispatchConfigurationUpdate(handle uintptr, cb C.config_update_cb, jsonData string) {
-	facadeMu.RLock()
-	session, ok := facadeStore[handle]
-	facadeMu.RUnlock()
-
+	session, ok := getSession(handle)
 	if !ok {
 		return
 	}
 
+	session.mu.Lock()
+	vbaHwnd := session.VbaHwnd
+	vbaMsgId := session.VbaMsgId
+	session.mu.Unlock()
+
 	// 1. Dispatch to VBA (if registered)
-	if session.VbaHwnd != 0 {
+	if vbaHwnd != 0 {
 		// Create a C-string for the JSON data.
 		// Note: The VBA side is responsible for consuming this if posted successfully.
 		cStr := C.CString(jsonData)
 
-		if C.PostVbaMessage(C.HWND(unsafe.Pointer(session.VbaHwnd)), C.UINT(session.VbaMsgId), cStr) == 0 {
+		if C.PostVbaMessage(C.HWND(unsafe.Pointer(vbaHwnd)), C.UINT(vbaMsgId), cStr) == 0 {
 			// If PostMessage failed, free cStr immediately to prevent memory leak
 			C.free(unsafe.Pointer(cStr))
 		}
