@@ -4,13 +4,13 @@ go 1.25.4
 
 require (
 	github.com/Bastien-Antigravity/distributed-config v0.0.2-0.20261207004630-c3706f8d0c27
-	github.com/Bastien-Antigravity/flexible-logger v0.0.2-0.20261207004652-0703c2bebdf8
+	github.com/Bastien-Antigravity/flexible-logger v0.0.2-0.20261207005418-a769b5a66228
 	github.com/Bastien-Antigravity/safe-socket v0.0.2-0.20261207004607-e1b3aa24007c
 )
 
 require (
 	capnproto.org/go/capnp/v3 v3.1.0-alpha.2 // indirect
-	github.com/Bastien-Antigravity/microservice-toolbox v0.0.2-0.20261207004727-b01ba0d5c19d // indirect
+	github.com/Bastien-Antigravity/microservice-toolbox v0.0.2-0.20261207005443-a54b653f8d37 // indirect
 	github.com/colega/zeropool v0.0.0-20230505084239-6fb4a4f75381 // indirect
 	github.com/edsrzf/mmap-go v1.2.0 // indirect
 	github.com/spf13/pflag v1.0.10 // indirect
