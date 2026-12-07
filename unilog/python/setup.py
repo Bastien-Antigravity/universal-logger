@@ -20,6 +20,7 @@ from os.path import exists as osPathExists, join as osPathJoin
 from pathlib import Path as pathlibPath
 from platform import system as platformSystem
 from setuptools import Command as setuptoolsCommand, setup as setuptoolsSetup
+from setuptools.command.build_py import build_py as setuptoolsBuildPy
 from shutil import copy2 as shutilCopy2
 from subprocess import CalledProcessError as subprocessCalledProcessError, check_call as subprocessCheckCall
 
@@ -86,6 +87,21 @@ class BuildGoLib(setuptoolsCommand):
 
 # -----------------------------------------------------------------------------------------------
 
+
+class BuildPyWithGo(setuptoolsBuildPy):
+    """Automatically builds/copies libunilog into package data before build_py."""
+
+    Name = "BuildPyWithGo"
+
+    # -----------------------------------------------------------------------------------------------
+
+    def run(self) -> None:
+        self.run_command("build_go")
+        super().run()
+
+
+# -----------------------------------------------------------------------------------------------
+
 def _load_version() -> str:
     repo_root = pathlibPath(__file__).resolve().parent.parent.parent
     version_path = repo_root / "VERSION.txt"
@@ -109,6 +125,7 @@ setuptoolsSetup(
     include_package_data=True,
     cmdclass={
         "build_go": BuildGoLib,
+        "build_py": BuildPyWithGo,
     },
     install_requires=[],
     author="Bastien-Antigravity",

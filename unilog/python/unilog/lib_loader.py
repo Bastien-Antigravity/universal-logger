@@ -19,7 +19,6 @@ KEY PARAMETERS:
 from ctypes import CDLL as ctypeCDLL, CFUNCTYPE as ctypeCFUNCTYPE, c_char_p as ctypeC_char_p, c_int as ctypeC_int, c_longlong as ctypeC_longlong, c_size_t as ctypeC_size_t, c_void_p as ctypeC_void_p
 from ctypes.util import find_library as ctypeUtilFindLibrary
 from os import environ as osEnviron
-from os.path import exists as osPathExists
 from pathlib import Path as pathlibPath
 from sys import platform as sysPlatform, stderr as sysStderr
 from typing import Any as typeAny
@@ -29,46 +28,45 @@ from typing import Any as typeAny
 
 def _load_lib() -> typeAny:
     lib_name = "libunilog"
+    exts = [".dll", ".dylib", ".so"] if sysPlatform == "win32" else ([".dylib", ".so"] if sysPlatform == "darwin" else [".so", ".dylib"])
 
-    # Prioritize LIBUNILOG_PATH or LIBDISTCONF_PATH environment variables if defined
-    env_path = osEnviron.get("LIBUNILOG_PATH") or osEnviron.get("LIBDISTCONF_PATH")
-    if env_path and osPathExists(env_path):
-        return ctypeCDLL(env_path)
+    # 0. Prioritize LIBUNILOG_PATH, LIBUNILOG_DIR, or LIBDISTCONF_PATH environment overrides
+    for env_key in ("LIBUNILOG_PATH", "LIBUNILOG_DIR", "LIBDISTCONF_PATH"):
+        env_val = osEnviron.get(env_key, "").strip()
+        if not env_val:
+            continue
+        env_path = pathlibPath(env_val).expanduser()
+        if env_path.is_file():
+            return ctypeCDLL(str(env_path.resolve()))
+        if env_path.is_dir():
+            for ext in exts:
+                cand = env_path / f"{lib_name}{ext}"
+                if cand.is_file():
+                    return ctypeCDLL(str(cand.resolve()))
 
-    # 1. Check local package directory (for distributed wheels)
-    lib_path = pathlibPath(__file__).parent / f"{lib_name}.so"
+    # Candidate directories in deterministic priority order:
+    # 1. Local package directory (wheels / editable installs)
+    # 2. Canonical repo root '<repo>/libunilog' (4 parents up from unilog/python/unilog/lib_loader.py)
+    # 3. Legacy '<repo>/unilog/libunilog' (3 parents up)
+    # 4. User-level '~/.bastien/lib' and system '/usr/local/lib'
+    here = pathlibPath(__file__).resolve()
+    candidate_dirs = [
+        here.parent,
+        here.parent.parent.parent.parent / "libunilog",
+        here.parent.parent.parent / "libunilog",
+        pathlibPath.home() / ".bastien" / "lib",
+        pathlibPath("/usr/local/lib"),
+    ]
 
-    # 2. Check root 'libunilog' directory (for development)
-    root_lib = pathlibPath(__file__).parent.parent.parent / "libunilog" / f"{lib_name}.so"
+    for cdir in candidate_dirs:
+        for ext in exts:
+            cand = cdir / f"{lib_name}{ext}"
+            if cand.is_file():
+                return ctypeCDLL(str(cand))
 
-    found = False
-    if lib_path.exists():
-        found = True
-    elif root_lib.exists():
-        lib_path = root_lib
-        found = True
-
-    # Resolve platform-specific extensions if the generic .so is not found
-    if not found:
-        platforms = [".dll", ".dylib"] if sysPlatform == "win32" else [".dylib", ".so"]
-        for ext in platforms:
-            p = lib_path.with_suffix(ext)
-            if p.exists():
-                lib_path = p
-                found = True
-                break
-            p_root = root_lib.with_suffix(ext)
-            if p_root.exists():
-                lib_path = p_root
-                found = True
-                break
-
-    if not found:
-        # Fallback to system path lookup using standard OS utilities
-        res = ctypeUtilFindLibrary(lib_name)
-        return ctypeCDLL(res or lib_name)
-
-    return ctypeCDLL(str(lib_path))
+    # Fallback to system path lookup using standard OS utilities
+    res = ctypeUtilFindLibrary(lib_name)
+    return ctypeCDLL(res or lib_name)
 
 
 # -----------------------------------------------------------------------------------------------

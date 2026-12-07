@@ -10,11 +10,10 @@ else
 endif
 
 # Paths
-LIB_DIR := ../libunilog
+LIB_DIR := ../../libunilog
 LIB_NAME := unilog
 TARGET := unilog_cpp
 TEST_TARGET := test_unilog
-CORE_PKG := ../../src/cgo_bridge
 CORE_SRC := $(wildcard ../../src/cgo_bridge/*.go)
 
 # Compilation
@@ -22,18 +21,19 @@ CXX := g++
 CXXFLAGS := -std=c++11 -Wall -Wno-unused-function -I$(LIB_DIR)
 LDFLAGS := -L$(LIB_DIR) -l$(LIB_NAME)
 
-# Ensure the library can be found at runtime on macOS
+# Ensure the library can be found at runtime on macOS and Linux
 ifeq ($(UNAME_S),Darwin)
     LDFLAGS += -Wl,-rpath,@loader_path/$(LIB_DIR)
+else
+    LDFLAGS += -Wl,-rpath,'$$ORIGIN/$(LIB_DIR)'
 endif
 
 all: $(TARGET) $(TEST_TARGET)
 
-# Rule to build the Go shared library and header
+# Rule to build the Go shared library and header via canonical root Makefile
 $(LIB_DIR)/libunilog.$(LIB_EXT) $(LIB_DIR)/libunilog.h: $(CORE_SRC)
-	@echo ">>> Building Go shared library (CGO)..."
-	@mkdir -p $(LIB_DIR)
-	go build -buildmode=c-shared -o $(LIB_DIR)/libunilog.$(LIB_EXT) $(CORE_PKG)
+	@echo ">>> Building Go shared library (CGO) via root Makefile..."
+	@$(MAKE) -C ../.. build-lib
 
 $(TARGET): main.cpp $(LIB_DIR)/libunilog.h
 	$(CXX) $(CXXFLAGS) main.cpp -o $(TARGET) $(LDFLAGS)
