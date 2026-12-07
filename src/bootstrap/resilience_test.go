@@ -13,7 +13,10 @@ package bootstrap
 // =============================================================================
 
 import (
+	"bytes"
 	"net"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -271,4 +274,25 @@ func TestFullEcosystemResilience(t *testing.T) {
 	uniLog.Close()
 	newLogServer.Stop()
 	newNotifServer.Stop()
+}
+
+// -----------------------------------------------------------------------------
+
+// TestLibUnilogHeaderParity verifies that the root libunilog/libunilog.h header
+// consumed by Python setup.py and unilog/libunilog/libunilog.h consumed by C++ stay byte-identical.
+func TestLibUnilogHeaderParity(t *testing.T) {
+	rootHdr := filepath.Join("..", "..", "libunilog", "libunilog.h")
+	unilogHdr := filepath.Join("..", "..", "unilog", "libunilog", "libunilog.h")
+
+	a, err := os.ReadFile(rootHdr)
+	if err != nil {
+		t.Fatalf("failed to read %s: %v", rootHdr, err)
+	}
+	b, err := os.ReadFile(unilogHdr)
+	if err != nil {
+		t.Fatalf("failed to read %s: %v", unilogHdr, err)
+	}
+	if !bytes.Equal(a, b) {
+		t.Fatalf("header drift detected between %s (%dB) and %s (%dB)", rootHdr, len(a), unilogHdr, len(b))
+	}
 }
