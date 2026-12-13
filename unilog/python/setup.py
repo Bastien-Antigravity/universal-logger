@@ -58,6 +58,9 @@ class BuildGoLib(setuptoolsCommand):
 
         target_lib = osPathJoin("unilog", f"libunilog{ext}")
         target_hdr = osPathJoin("unilog", "libunilog.h")
+        if osPathExists(target_lib):
+            return
+
         source_lib = osPathJoin("..", "..", "libunilog", f"libunilog{ext}")
         source_hdr = osPathJoin("..", "..", "libunilog", "libunilog.h")
 
@@ -67,6 +70,12 @@ class BuildGoLib(setuptoolsCommand):
             if osPathExists(source_hdr):
                 shutilCopy2(source_hdr, target_hdr)
             return
+
+        for prebuilt in (osEnviron.get("LIBUNILOG_PATH", ""), f"/usr/local/lib/libunilog{ext}"):
+            if prebuilt and osPathExists(prebuilt):
+                print(f">>> Copying prebuilt {prebuilt} to {target_lib} for packaging...")
+                shutilCopy2(prebuilt, target_lib)
+                return
 
         print(f">>> Missing {source_lib}. Attempting local Go build...")
         cmd = [
@@ -103,13 +112,19 @@ class BuildPyWithGo(setuptoolsBuildPy):
 # -----------------------------------------------------------------------------------------------
 
 def _load_version() -> str:
-    repo_root = pathlibPath(__file__).resolve().parent.parent.parent
-    version_path = repo_root / "VERSION.txt"
-    if not version_path.is_file():
-        raise FileNotFoundError(f"Missing VERSION.txt at {version_path}")
-    version = version_path.read_text(encoding="utf-8").strip()
+    pkg_dir = pathlibPath(__file__).resolve().parent
+    repo_root = pkg_dir.parent.parent
+    local_ver = pkg_dir / "VERSION.txt"
+    repo_ver = repo_root / "VERSION.txt"
+    try:
+        version = local_ver.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        try:
+            version = repo_ver.read_text(encoding="utf-8").strip()
+        except FileNotFoundError as exc:
+            raise FileNotFoundError(f"Missing VERSION.txt at {local_ver} or {repo_ver}") from exc
     if not version:
-        raise ValueError(f"Empty VERSION.txt at {version_path}")
+        raise ValueError(f"Empty VERSION.txt at {local_ver} / {repo_ver}")
     return version
 
 
