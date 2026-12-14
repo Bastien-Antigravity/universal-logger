@@ -181,14 +181,14 @@ func TestFullEcosystemResilience(t *testing.T) {
 	t.Logf("Mock servers started: log=%s:%s, notif=%s:%s", logHost, logPort, notifHost, notifPort)
 	t.Log("Step 2: Setup Config")
 	baseConfig, _ := Init("resilience-test", "standalone", "devel", "INFO", false, nil)
-	baseConfig.Config.Capabilities["log_server"] = map[string]interface{}{
+	baseConfig.Config.SetCapability("log_server", map[string]interface{}{
 		"ip":   logHost,
 		"port": logPort,
-	}
-	baseConfig.Config.Capabilities["notif_server"] = map[string]interface{}{
+	})
+	baseConfig.Config.SetCapability("notif_server", map[string]interface{}{
 		"ip":   notifHost,
 		"port": notifPort,
-	}
+	})
 
 	// 3. Init Logger with "standard" profile
 	opts := BootstrapOptions{
