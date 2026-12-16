@@ -3,9 +3,9 @@ module github.com/Bastien-Antigravity/universal-logger
 go 1.25.8
 
 require (
-	github.com/Bastien-Antigravity/distributed-config v0.0.2-0.20261214161836-6e71d9eceb74
-	github.com/Bastien-Antigravity/flexible-logger v0.0.2-0.20261214161902-111c7f8b88a8
-	github.com/Bastien-Antigravity/safe-socket v0.0.2-0.20261213164416-f3dd3a907075
+	github.com/Bastien-Antigravity/distributed-config v0.0.2-0.20261216225410-2fa195481d68
+	github.com/Bastien-Antigravity/flexible-logger v0.0.2-0.20261216225432-a35cc4530d53
+	github.com/Bastien-Antigravity/safe-socket v0.0.2-0.20261216225131-e39acea0d9e7
 )
 
 require (

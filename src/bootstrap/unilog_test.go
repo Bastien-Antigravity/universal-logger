@@ -67,3 +67,19 @@ func TestInitWithoutLocalNotifier(t *testing.T) {
 		t.Fatal("Expected GetNotifQueue to return nil when not enabled")
 	}
 }
+
+func TestInit_AsyncAndLegacyNoLockAlias(t *testing.T) {
+	setupIsolatedBootstrapConfig(t)
+
+	for _, profile := range []string{"async", "no_lock"} {
+		t.Run(profile, func(t *testing.T) {
+			_, uniLog := Init("test-async-alias", "standalone", profile, "INFO", true, nil)
+			if uniLog == nil {
+				t.Fatalf("Expected non-nil logger for profile %q", profile)
+			}
+			uniLog.Info("Initialized profile %s", profile)
+			uniLog.Warning("Alert check for %s", profile)
+			uniLog.Close()
+		})
+	}
+}

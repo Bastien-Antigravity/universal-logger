@@ -32,7 +32,7 @@ func main() {
 		fmt.Println("  3: High Throughput (production + high_perf)")
 		fmt.Println("  4: Testing (test + minimal)")
 		fmt.Println("  5: Monitoring (staging + notif_logger)")
-		fmt.Println("  6: Lock-Free Performance (production + no_lock)")
+		fmt.Println("  6: Fully Async Non-Blocking (production + async)")
 		return
 	}
 
@@ -87,11 +87,11 @@ func main() {
 		logLevel = "INFO"
 
 	case "6":
-		// SCENARIO 6: LOCK-FREE PERFORMANCE
-		fmt.Println(">>> Starting Scenario 6: Lock-Free Low Latency")
+		// SCENARIO 6: FULLY ASYNC NON-BLOCKING
+		fmt.Println(">>> Starting Scenario 6: Fully Async Non-Blocking")
 		name = "latency-critical-app"
 		configProfile = "production"
-		loggerProfile = "no_lock"
+		loggerProfile = "async"
 		logLevel = "INFO"
 
 	default:

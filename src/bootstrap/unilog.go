@@ -90,8 +90,8 @@ func InitWithOptions(opts BootstrapOptions) (*config.DistConfig, interfaces.Logg
 		flexLogger = profiles.NewHighPerfLogger(opts.Name, distConfig.Config, opts.UseLocalNotifier)
 	case "minimal":
 		flexLogger = profiles.NewMinimalLogger(opts.Name, opts.UseLocalNotifier)
-	case "no_lock":
-		flexLogger = profiles.NewNoLockLogger(opts.Name, distConfig.Config, opts.UseLocalNotifier)
+	case "async", "no_lock":
+		flexLogger = profiles.NewAsyncLogger(opts.Name, distConfig.Config, opts.UseLocalNotifier)
 	case "notif_logger":
 		flexLogger = profiles.NewNotifLogger(opts.Name, distConfig.Config, opts.UseLocalNotifier)
 	case "standard":

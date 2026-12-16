@@ -49,8 +49,8 @@ The project has transitioned to a **Shared Library First** approach:
 
 ## 🚀 Key Features
 
-- **Multi-Language Parity**: Identical behavior, all 11 canonical log levels, and structured log formats across Go, Python, Rust (`#[track_caller]`), C++, and VBA.
-- **Lock-Free Hot Path**: Fast-path level gating and pre-computed `atomic.Pointer` metadata snapshots avoid allocations and sorting on active logging calls.
+- **Multi-Language Parity**: Identical behavior, all 12 canonical log levels (11 active severity helpers + `NOTSET`), and structured log formats across Go, Python, Rust (`#[track_caller]`), C++, and VBA.
+- **Lock-Free Facade Gating**: Fast-path severity threshold checks and pre-computed `atomic.Pointer` metadata snapshots avoid mutexes and map sorting at the `UniLog` facade boundary (while downstream `flexible-logger` sinks use bounded channels and synchronized writers).
 - **DLL-Based Core**: One library to rule them all—fixes applied to the Go core benefit all languages instantly.
 - **Asynchronous Logging**: Non-blocking log dispatching across all supported languages.
 - **Dynamic Configuration**: Real-time configuration updates with language-native callback support and mutex-guarded FFI static buffers (`vba_buffer`, `last_error_buf`).
@@ -65,9 +65,10 @@ Universal Logger uses "prescribed strategies" to ensure the right balance of rel
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Local Dev** | `standalone` | `devel` | Standard | Blocking | Rapid local iteration. |
 | **Production** | `production` | `standard` | Standard | Non-Blocking | General multi-sink logging. |
-| **Audit** | `production` | `audit` | **Critical** | **Indefinite** | Financial/Compliance (No loss). |
-| **Cloud Native** | `production` | `cloud` | Standard | Non-Blocking | Microservices / K8s. |
-| **High Load** | `production` | `high_perf` | **Performance** | Non-Blocking | Low-latency telemetry (UDP). |
+| **Audit** | `production` | `audit` | **Critical** | **Indefinite** | Local `fsync` audit trail + blocking TCP stream (no server-ACK). |
+| **Cloud Native** | `production` | `cloud` | Standard | Non-Blocking | Microservices / K8s (Async JSON + TCP). |
+| **High Load** | `production` | `high_perf` | **Performance** | Non-Blocking | Low-latency telemetry (Async SafeSocket TCP / Cap'n Proto). |
+| **Fully Async** | `production` | `async` *(alias: `no_lock`)* | **Performance** | Non-Blocking | Non-blocking caller I/O across console, file, and TCP sinks. |
 | **Testing** | `test` | `minimal` | Standard | Blocking | CI/CD environments. |
 | **Monitor** | `staging` | `notif_logger` | Standard | Non-Blocking | Remote health monitoring. |
 
@@ -75,7 +76,7 @@ Universal Logger uses "prescribed strategies" to ensure the right balance of rel
 Starting in **v1.1.7**, connection management is profile-driven:
 - **Blocking**: Wait for a successful connection before starting the service (standard for dev/test).
 - **Non-Blocking**: Start the application immediately; the logger connects in the background.
-- **Indefinite**: Used by the `Audit` profile. It will retry forever with exponential backoff and jitter, ensuring no data is lost even during long outages.
+- **Indefinite**: Used by the `Audit` profile. It retries TCP reconnection indefinitely with exponential backoff and jitter, paired with per-write local file `fsync` (`SyncOnWrite`). Note that `log-server` receives logs over a one-way framed Cap'n Proto stream without per-record application ACKs; local disk durability is guaranteed by `fsync`, while remote server delivery is synchronous best-effort TCP transmission.
 
 ## 🛠️ Project Structure
 
