@@ -21,19 +21,32 @@ extern const char *_GoStringPtr(_GoString_ s);
 /* Start of preamble from import "C" comments.  */
 
 
-#line 16 "config.go"
+#line 17 "config.go"
 
+#ifndef UNILOG_CGO_TYPES_H
+#define UNILOG_CGO_TYPES_H
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
+#define UNILOG_OK                   0
+#define UNILOG_ERR_GENERIC          1
+#define UNILOG_ERR_INVALID_HANDLE   2
+#define UNILOG_ERR_KEY_NOT_FOUND    3
+#define UNILOG_ERR_VALIDATION       4
+#define UNILOG_ERR_BUFFER_TOO_SMALL 5
+#define UNILOG_ERR_CLOSED           6
+#define UNILOG_ERR_INVALID_INPUT    7
+
+typedef void (*config_update_cb)(const char* json_data);
+typedef void (*UniLogConfigCallbackEx)(uintptr_t handle, const char* json_data);
+#endif
 
 static char vba_buffer[4096];
 
 static inline char* get_vba_buffer(void) {
     return vba_buffer;
 }
-
-// Define the callback type for C
-typedef void (*config_update_cb)(const char* json_data);
 
 #line 1 "cgo-generated-wrapper"
 
@@ -86,45 +99,109 @@ static void set_last_error(int code, const char* err) {
 
 #line 1 "cgo-generated-wrapper"
 
-#line 16 "initialize.go"
+#line 17 "initialize.go"
 
 #include <stdlib.h>
 
 #line 1 "cgo-generated-wrapper"
 
-#line 15 "logger.go"
+#line 17 "logger.go"
 
+#ifndef UNILOG_CGO_TYPES_H
+#define UNILOG_CGO_TYPES_H
+#include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
+
+#define UNILOG_OK                   0
+#define UNILOG_ERR_GENERIC          1
+#define UNILOG_ERR_INVALID_HANDLE   2
+#define UNILOG_ERR_KEY_NOT_FOUND    3
+#define UNILOG_ERR_VALIDATION       4
+#define UNILOG_ERR_BUFFER_TOO_SMALL 5
+#define UNILOG_ERR_CLOSED           6
+#define UNILOG_ERR_INVALID_INPUT    7
+
+typedef void (*config_update_cb)(const char* json_data);
+typedef void (*UniLogConfigCallbackEx)(uintptr_t handle, const char* json_data);
+#endif
 
 #line 1 "cgo-generated-wrapper"
 
-#line 14 "notif_callback.go"
+#line 16 "notif_callback.go"
 
+#ifndef UNILOG_CGO_TYPES_H
+#define UNILOG_CGO_TYPES_H
+#include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
-// Typedef for the C callback function
+#define UNILOG_OK                   0
+#define UNILOG_ERR_GENERIC          1
+#define UNILOG_ERR_INVALID_HANDLE   2
+#define UNILOG_ERR_KEY_NOT_FOUND    3
+#define UNILOG_ERR_VALIDATION       4
+#define UNILOG_ERR_BUFFER_TOO_SMALL 5
+#define UNILOG_ERR_CLOSED           6
+#define UNILOG_ERR_INVALID_INPUT    7
+
+typedef void (*config_update_cb)(const char* json_data);
+typedef void (*UniLogConfigCallbackEx)(uintptr_t handle, const char* json_data);
+#endif
+
+#ifndef UNILOG_NOTIF_TYPES_H
+#define UNILOG_NOTIF_TYPES_H
+// Typedefs for the C notification callbacks
 typedef void (*UniLogNotifCallback)(const char* json_msg);
+typedef void (*UniLogNotifCallbackEx)(uintptr_t handle, const char* json_msg);
 
-// Helper to safely execute a C callback from Go
+// Helpers to safely execute C notification callbacks from Go
 static void call_notif_callback(UniLogNotifCallback cb, const char* json_msg) {
     if (cb != NULL) {
         cb(json_msg);
     }
 }
 
+static void call_notif_callback_ex(UniLogNotifCallbackEx cb, uintptr_t handle, const char* json_msg) {
+    if (cb != NULL) {
+        cb(handle, json_msg);
+    }
+}
+#endif
+
 #line 1 "cgo-generated-wrapper"
 
-#line 16 "vba_message_pump_stub.go"
+#line 17 "vba_message_pump_stub.go"
 
+#ifndef UNILOG_CGO_TYPES_H
+#define UNILOG_CGO_TYPES_H
+#include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
-// Define the callback type for C
+#define UNILOG_OK                   0
+#define UNILOG_ERR_GENERIC          1
+#define UNILOG_ERR_INVALID_HANDLE   2
+#define UNILOG_ERR_KEY_NOT_FOUND    3
+#define UNILOG_ERR_VALIDATION       4
+#define UNILOG_ERR_BUFFER_TOO_SMALL 5
+#define UNILOG_ERR_CLOSED           6
+#define UNILOG_ERR_INVALID_INPUT    7
+
 typedef void (*config_update_cb)(const char* json_data);
+typedef void (*UniLogConfigCallbackEx)(uintptr_t handle, const char* json_data);
+#endif
 
-// C helper to call the callback
+// C helpers to call configuration update callbacks
 static void call_config_update_cb(config_update_cb cb, const char* json_data) {
     if (cb) {
         cb(json_data);
+    }
+}
+
+static void call_config_update_cb_ex(UniLogConfigCallbackEx cb, uintptr_t handle, const char* json_data) {
+    if (cb) {
+        cb(handle, json_data);
     }
 }
 
@@ -191,8 +268,11 @@ extern "C" {
 #endif
 
 extern char* UniLog_Config_Get_Safe(GoUintptr handle, char* section, char* key);
+extern int UniLog_Config_GetInto(GoUintptr handle, char* section, char* key, char* outBuf, size_t capacity, size_t* required);
 extern char* UniLog_Config_Get(GoUintptr handle, char* section, char* key);
+extern int UniLog_Config_SetEx(GoUintptr handle, char* section, char* key, char* value);
 extern void UniLog_Config_Set(GoUintptr handle, char* section, char* key, char* value);
+extern int UniLog_OnConfigUpdateEx(GoUintptr handle, UniLogConfigCallbackEx cb);
 extern void UniLog_OnConfigUpdate(GoUintptr handle, config_update_cb cb);
 extern void DistConf_FreeString(char* ptr);
 extern GoUintptr DistConf_New(char* profile);
@@ -212,6 +292,7 @@ extern char* DistConf_ApplyFileOverride(GoUintptr handle, char* filename);
 extern GoInt DistConf_ShareConfig(GoUintptr handle, char* jsonData);
 extern void DistConf_OnLiveConfUpdate(GoUintptr handle, distconf_update_cb cb);
 extern void DistConf_OnRegistryUpdate(GoUintptr handle, distconf_update_cb cb);
+extern void UniLog_FreeString(char* ptr);
 extern GoUintptr UniLog_Init(char* appName, char* configProfile, char* loggerProfile, int logLevel, int useLocalNotifier, GoUintptr configHandle);
 extern void UniLog_Close(GoUintptr handle);
 extern void UniLog_LogWithMetadata(GoUintptr handle, GoInt level, char* msg, char* file, char* line, char* function, char* module);
@@ -219,7 +300,9 @@ extern void UniLog_SetLevel(GoUintptr handle, GoInt level);
 extern GoInt UniLog_GetLevel(GoUintptr handle);
 extern void UniLog_AddMetadata(GoUintptr handle, char* key, char* value);
 extern void UniLog_SetMetadata(GoUintptr handle, char* jsonMetadata);
+extern int UniLog_FlushEx(GoUintptr handle);
 extern void UniLog_Flush(GoUintptr handle);
+extern int UniLog_RegisterNotifCallbackEx(GoUintptr handle, UniLogNotifCallbackEx callback);
 extern void UniLog_RegisterNotifCallback(GoUintptr handle, UniLogNotifCallback callback);
 extern void UniLog_RegisterVBAWindow(GoUintptr handle, GoUintptr hwnd, GoUint32 msgId);
 

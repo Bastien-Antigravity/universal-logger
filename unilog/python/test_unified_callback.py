@@ -18,6 +18,7 @@ KEY PARAMETERS:
 
 
 from asyncio import run as asyncioRun, create_task as asyncioCreateTask, sleep as asyncioSleep, wait_for as asyncioWaitFor
+from gc import collect as gcCollect
 from os import environ as osEnviron
 from os.path import join as osPathJoin
 from tempfile import TemporaryDirectory as tempTemporaryDirectory
@@ -181,6 +182,43 @@ class TestUnifiedCallback(unitTestCase):
         self.assertIn("Python warning alert", received_notifs[0]["message"])
         self.assertEqual(received_notifs[1]["level"], "ERROR")
         self.assertIn("Python error alert", received_notifs[1]["message"])
+
+    def test_abandoned_async_listener_weakref_cleanup(self):
+        """Verify breaking out of async for allows WeakSet GC cleanup without leaking listeners."""
+
+        async def run_test():
+            async with UniLog(config_profile="standalone", app_name="test-weakref", logger_profile="devel") as logger:
+                received = []
+
+                async def consume_once():
+                    async for update in logger.on_config_update():
+                        received.append(update)
+                        break
+
+                task = asyncioCreateTask(consume_once())
+                await asyncioSleep(0.05)
+                logger.set_config("weakref_test", "k", "v1")
+                await asyncioWaitFor(task, timeout=2.0)
+
+                del task
+                gcCollect()
+                self.assertEqual(len(received), 1)
+                self.assertEqual(len(logger._async_listeners), 0)
+
+        asyncioRun(run_test())
+
+    def test_explicit_listener_aclose(self):
+        """Verify async with / aclose() immediately detaches ConfigUpdateListener."""
+
+        async def run_test():
+            async with UniLog(config_profile="standalone", app_name="test-aclose", logger_profile="devel") as logger:
+                listener = logger.on_config_update()
+                async with listener:
+                    _ = listener.__aiter__()
+                    self.assertEqual(len(logger._async_listeners), 1)
+                self.assertEqual(len(logger._async_listeners), 0)
+
+        asyncioRun(run_test())
 
 
 ##########################################################################

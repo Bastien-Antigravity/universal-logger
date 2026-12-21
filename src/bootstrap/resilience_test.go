@@ -278,21 +278,32 @@ func TestFullEcosystemResilience(t *testing.T) {
 
 // -----------------------------------------------------------------------------
 
-// TestLibUnilogHeaderParity verifies that the root libunilog/libunilog.h header
-// consumed by Python setup.py and unilog/libunilog/libunilog.h consumed by C++ stay byte-identical.
+// TestLibUnilogHeaderParity verifies that libunilog/libunilog.h is the sole
+// generated C ABI header (no duplicate under unilog/libunilog/) and exposes
+// the hardened lifecycle, allocator, config, and callback exports.
 func TestLibUnilogHeaderParity(t *testing.T) {
 	rootHdr := filepath.Join("..", "..", "libunilog", "libunilog.h")
-	unilogHdr := filepath.Join("..", "..", "unilog", "libunilog", "libunilog.h")
+	duplicateHdr := filepath.Join("..", "..", "unilog", "libunilog", "libunilog.h")
 
-	a, err := os.ReadFile(rootHdr)
+	content, err := os.ReadFile(rootHdr)
 	if err != nil {
-		t.Fatalf("failed to read %s: %v", rootHdr, err)
+		t.Fatalf("failed to read canonical header %s: %v", rootHdr, err)
 	}
-	b, err := os.ReadFile(unilogHdr)
-	if err != nil {
-		t.Fatalf("failed to read %s: %v", unilogHdr, err)
+	if _, err := os.Stat(duplicateHdr); !os.IsNotExist(err) {
+		t.Fatalf("duplicate header %s must not exist (single header SSoT is %s)", duplicateHdr, rootHdr)
 	}
-	if !bytes.Equal(a, b) {
-		t.Fatalf("header drift detected between %s (%dB) and %s (%dB)", rootHdr, len(a), unilogHdr, len(b))
+
+	requiredExports := []string{
+		"UniLog_FreeString",
+		"UniLog_Config_SetEx",
+		"UniLog_Config_GetInto",
+		"UniLog_FlushEx",
+		"UniLog_OnConfigUpdateEx",
+		"UniLog_RegisterNotifCallbackEx",
+	}
+	for _, sym := range requiredExports {
+		if !bytes.Contains(content, []byte(sym)) {
+			t.Errorf("canonical header %s missing required export %s", rootHdr, sym)
+		}
 	}
 }

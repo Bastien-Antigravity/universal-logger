@@ -1,18 +1,18 @@
 //! ESSENTIAL PROCESS:
 //! Rust wrapper crate for universal-logger, providing safe Rust abstractions,
-//! RAII lifecycle (Drop), logging macros, metadata management, and C FFI bindings.
+//! RAII lifecycle (Drop), handle-isolated callbacks, logging macros, metadata management, and C FFI bindings.
 //!
 //! DATA FLOW:
 //! 1. Input: Rust string slices (&str), LogLevel enum values, and metadata maps.
 //! 2. Logic: Converts Rust types to C-compatible pointers and delegates to ffi::UniLog_* C ABI.
-//! 3. Output: Transmits structured logs and configuration updates across the FFI frontier.
+//! 3. Output: Transmits structured logs, flushed buffers, and configuration updates across the FFI frontier.
 //!
 //! KEY PARAMETERS:
 //! - app_name: Name identifier for the calling Rust service or client.
 //! - config_profile: Configuration strategy profile ('standalone', 'service').
 //! - logger_profile: Log sink configuration profile ('devel', 'production').
 
-use libc::{c_int, free, uintptr_t};
+use libc::{c_int, uintptr_t};
 use std::ffi::{CStr, CString};
 use std::sync::Arc;
 
@@ -166,65 +166,92 @@ impl UniLog {
 
     //-----------------------------------------------------------------------------------------------
 
-    /// Retrieves a configuration value.
+    /// Retrieves a configuration value, freeing the returned string with the library allocator.
     pub fn get_config(&self, section: &str, key: &str) -> Option<String> {
         let c_sec = CString::new(section).ok()?;
         let c_key = CString::new(key).ok()?;
 
-        // Safety: UniLog_Config_Get returns a C-allocated string freed immediately below.
+        // Safety: UniLog_Config_Get returns a C-allocated string freed immediately via UniLog_FreeString.
         unsafe {
             let ptr = ffi::UniLog_Config_Get(self.handle, c_sec.as_ptr(), c_key.as_ptr());
             if ptr.is_null() {
                 return None;
             }
             let res = CStr::from_ptr(ptr).to_string_lossy().into_owned();
-            free(ptr as *mut _);
+            ffi::UniLog_FreeString(ptr);
             Some(res)
         }
     }
 
     //-----------------------------------------------------------------------------------------------
 
-    /// Updates a configuration value in memory.
-    pub fn set_config(&self, section: &str, key: &str, value: &str) {
-        let c_sec = CString::new(section).unwrap_or_default();
-        let c_key = CString::new(key).unwrap_or_default();
-        let c_val = CString::new(value).unwrap_or_default();
+    /// Updates a configuration value and returns an explicit Result reflecting Go-side errors.
+    pub fn try_set_config(&self, section: &str, key: &str, value: &str) -> Result<(), String> {
+        let c_sec = CString::new(section).map_err(|e| e.to_string())?;
+        let c_key = CString::new(key).map_err(|e| e.to_string())?;
+        let c_val = CString::new(value).map_err(|e| e.to_string())?;
 
         // Safety: handle and CStrings are valid for the duration of the FFI call.
-        unsafe {
-            ffi::UniLog_Config_Set(self.handle, c_sec.as_ptr(), c_key.as_ptr(), c_val.as_ptr());
+        let rc = unsafe {
+            ffi::UniLog_Config_SetEx(self.handle, c_sec.as_ptr(), c_key.as_ptr(), c_val.as_ptr())
+        };
+        if rc != ffi::UNILOG_OK {
+            return Err(format!("UniLog_Config_SetEx failed with code {}", rc));
         }
+        Ok(())
     }
 
     //-----------------------------------------------------------------------------------------------
 
+    /// Updates a configuration value in memory (infallible compatibility wrapper).
+    pub fn set_config(&self, section: &str, key: &str, value: &str) {
+        let _ = self.try_set_config(section, key, value);
+    }
+
+    //-----------------------------------------------------------------------------------------------
+
+    /// Flushes buffered log entries to the underlying sink without closing the session.
+    pub fn flush(&self) -> Result<(), String> {
+        // Safety: handle is valid for &self.
+        let rc = unsafe { ffi::UniLog_FlushEx(self.handle) };
+        if rc != ffi::UNILOG_OK {
+            return Err(format!("UniLog_FlushEx failed with code {}", rc));
+        }
+        Ok(())
+    }
+
+    //-----------------------------------------------------------------------------------------------
+
+    /// Registers a per-session callback invoked on live configuration updates.
     pub fn on_config_update<F>(&self, cb: F)
     where
         F: Fn(String) + Send + Sync + 'static,
     {
-        if let Ok(mut guard) = ffi::GLOBAL_CONFIG_CB.lock() {
-            *guard = Some(Arc::new(cb));
+        if let Ok(mut guard) = ffi::CONFIG_CALLBACKS.lock() {
+            guard.insert(self.handle, Arc::new(cb));
         }
-        // Safety: c_callback_bridge has extern "C" ABI matching UniLog_OnConfigUpdate.
+        // Safety: c_callback_bridge_ex has extern "C" ABI matching UniLog_OnConfigUpdateEx.
         unsafe {
-            ffi::UniLog_OnConfigUpdate(self.handle, ffi::c_callback_bridge);
+            let _ = ffi::UniLog_OnConfigUpdateEx(self.handle, Some(ffi::c_callback_bridge_ex));
         }
     }
 
     //-----------------------------------------------------------------------------------------------
 
-    /// Registers a callback to be executed when a local notification is received.
+    /// Registers a per-session callback executed when a local notification is received.
     pub fn on_notification<F>(&self, cb: F)
     where
         F: Fn(String) + Send + Sync + 'static,
     {
-        if let Ok(mut guard) = ffi::GLOBAL_NOTIF_CB.lock() {
-            *guard = Some(Arc::new(cb));
+        if let Ok(mut guard) = ffi::NOTIF_CALLBACKS.lock() {
+            guard.insert(self.handle, Arc::new(cb));
         }
-        // Safety: c_notif_callback_bridge has extern "C" ABI matching UniLog_RegisterNotifCallback.
+        // Safety: c_notif_callback_bridge_ex has extern "C" ABI matching UniLog_RegisterNotifCallbackEx.
         unsafe {
-            ffi::UniLog_RegisterNotifCallback(self.handle, ffi::c_notif_callback_bridge);
+            let _ = ffi::UniLog_RegisterNotifCallbackEx(
+                self.handle,
+                Some(ffi::c_notif_callback_bridge_ex),
+            );
         }
     }
 
@@ -244,7 +271,7 @@ impl UniLog {
     pub fn get_level(&self) -> LogLevel {
         // Safety: handle is valid for &self.
         let level = unsafe { ffi::UniLog_GetLevel(self.handle) };
-        LogLevel::from_c_int(level)
+        LogLevel::from_raw(level)
     }
 
     //-----------------------------------------------------------------------------------------------
@@ -277,15 +304,16 @@ impl UniLog {
 
 impl Drop for UniLog {
     fn drop(&mut self) {
-        if let Ok(mut guard) = ffi::GLOBAL_CONFIG_CB.lock() {
-            *guard = None;
-        }
-        if let Ok(mut guard) = ffi::GLOBAL_NOTIF_CB.lock() {
-            *guard = None;
-        }
+        // Close the Go session first so all background callback pumps drain before removing Rust slots.
         // Safety: handle is owned exclusively by this UniLog instance and closed once on Drop.
         unsafe {
             ffi::UniLog_Close(self.handle);
+        }
+        if let Ok(mut guard) = ffi::CONFIG_CALLBACKS.lock() {
+            guard.remove(&self.handle);
+        }
+        if let Ok(mut guard) = ffi::NOTIF_CALLBACKS.lock() {
+            guard.remove(&self.handle);
         }
     }
 }
@@ -298,7 +326,8 @@ impl Drop for UniLog {
 mod tests {
     use super::*;
     use std::collections::HashMap;
-    use std::sync::Once;
+    use std::sync::{Arc, Mutex, Once};
+    use std::time::{Duration, Instant};
 
     static INIT_TEST_ENV: Once = Once::new();
 
@@ -395,5 +424,123 @@ mod tests {
 
         let missing = logger.get_config("rust_section", "non_existent");
         assert_eq!(missing, None);
+    }
+
+    #[test]
+    fn test_flush_and_try_set_config() {
+        setup_isolated_test_env();
+        let logger = UniLog::new("rust-test-flush", "standalone", "devel", LogLevel::Info, false, 0)
+            .expect("failed to initialize UniLog in test_flush_and_try_set_config");
+
+        logger
+            .try_set_config("rust_ex", "status", "ok")
+            .expect("try_set_config should succeed");
+        assert_eq!(
+            logger.get_config("rust_ex", "status"),
+            Some("ok".to_string())
+        );
+        assert!(
+            logger.try_set_config("bad\0sec", "k", "v").is_err(),
+            "interior NUL must return Err"
+        );
+
+        logger.info("flush verification message");
+        logger.flush().expect("flush should succeed");
+    }
+
+    #[test]
+    fn test_multi_instance_isolated_callbacks_and_drop() {
+        setup_isolated_test_env();
+        let logger_a = UniLog::new("rust-cb-a", "standalone", "devel", LogLevel::Info, false, 0)
+            .expect("failed to init logger_a");
+        let logger_b = UniLog::new("rust-cb-b", "standalone", "devel", LogLevel::Info, false, 0)
+            .expect("failed to init logger_b");
+
+        let events_a: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_b: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+
+        let ea = Arc::clone(&events_a);
+        logger_a.on_config_update(move |payload| {
+            ea.lock().unwrap().push(payload);
+        });
+
+        let eb = Arc::clone(&events_b);
+        logger_b.on_config_update(move |payload| {
+            eb.lock().unwrap().push(payload);
+        });
+
+        logger_a
+            .try_set_config("iso_a", "token", "only_a")
+            .expect("set_config on A");
+        logger_b
+            .try_set_config("iso_b", "token", "only_b")
+            .expect("set_config on B");
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            let a_ok = events_a
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s.contains("only_a"));
+            let b_ok = events_b
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s.contains("only_b"));
+            if a_ok && b_ok {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        {
+            let a_vals = events_a.lock().unwrap();
+            let b_vals = events_b.lock().unwrap();
+            assert!(a_vals.iter().any(|s| s.contains("only_a")), "logger_a missed update");
+            assert!(a_vals.iter().all(|s| !s.contains("only_b")), "logger_a received logger_b event");
+            assert!(b_vals.iter().any(|s| s.contains("only_b")), "logger_b missed update");
+            assert!(b_vals.iter().all(|s| !s.contains("only_a")), "logger_b received logger_a event");
+        }
+
+        // Dropping logger_a must NOT clear logger_b's callback registration
+        drop(logger_a);
+
+        logger_b
+            .try_set_config("iso_b", "after_drop", "still_alive")
+            .expect("set_config on B after dropping A");
+
+        let deadline2 = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline2 {
+            if events_b
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s.contains("still_alive"))
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            events_b
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s.contains("still_alive")),
+            "logger_b callback stopped firing after logger_a dropped"
+        );
+
+        // Verify panicking callback is safely caught across the C ABI boundary
+        let logger_panic = UniLog::new("rust-cb-panic", "standalone", "devel", LogLevel::Info, false, 0)
+            .expect("failed to init logger_panic");
+        logger_panic.on_config_update(|_payload| {
+            panic!("intentional test panic inside FFI callback");
+        });
+        logger_panic
+            .try_set_config("panic_sec", "k", "v")
+            .expect("set_config on panic logger");
+        std::thread::sleep(Duration::from_millis(100));
+        logger_panic.flush().expect("logger remains healthy after caught callback panic");
     }
 }

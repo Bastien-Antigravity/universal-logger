@@ -1,12 +1,13 @@
 // =============================================================================
 // ESSENTIAL PROCESS:
 // Header-only C++ facade for the universal-logger library, providing RAII
-// lifecycle management, macro caller capture, and CGO bridge bindings.
+// lifecycle management, move semantics, caller-owned config reads, library-owned
+// deallocation, explicit flush/write status, and CGO bridge bindings.
 //
 // DATA FLOW:
 // 1. Input: C++ string log messages, severity levels, and configuration updates.
-// 2. Logic: Wraps libunilog C ABI, captures __FILE__ and __LINE__, and manages handles.
-// 3. Output: Dispatches logs and configuration queries to the shared Go core.
+// 2. Logic: Wraps libunilog C ABI via root libunilog.h, captures __FILE__ and __LINE__, and manages handles.
+// 3. Output: Dispatches logs, flushes, and configuration queries to the shared Go core.
 //
 // KEY PARAMETERS:
 // - app_name: Name identifier for the calling C++ service or client.
@@ -17,15 +18,27 @@
 #ifndef UNIVERSAL_LOGGER_HPP
 #define UNIVERSAL_LOGGER_HPP
 
-#include <string>
-#include <stdexcept>
 #include <iostream>
-#include "../libunilog/libunilog.h"
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#if defined(__has_include)
+#  if __has_include("../../libunilog/libunilog.h")
+#    include "../../libunilog/libunilog.h"
+#  else
+#    include "libunilog.h"
+#  endif
+#else
+#  include "../../libunilog/libunilog.h"
+#endif
+
+// -----------------------------------------------------------------------------
 
 /**
  * @class UniLog
  * @brief C++ RAII Wrapper for the Universal Logger (Go) shared library.
- * 
+ *
  * Provides an idiomatic C++ interface with automated resource management.
  */
 class UniLog {
@@ -49,12 +62,11 @@ public:
      * @brief Initialize a new logger session.
      */
     UniLog(const std::string& app_name = "cpp-app",
-                    const std::string& config_profile = "standalone", 
-                    const std::string& logger_profile = "standard", 
-                    int log_level = INFO,
-                    bool use_local_notifier = false,
-                    uintptr_t config_handle = 0) {
-        
+           const std::string& config_profile = "standalone",
+           const std::string& logger_profile = "standard",
+           int log_level = INFO,
+           bool use_local_notifier = false,
+           uintptr_t config_handle = 0) {
         handle_ = UniLog_Init(
             const_cast<char*>(app_name.c_str()),
             const_cast<char*>(config_profile.c_str()),
@@ -83,28 +95,49 @@ public:
     UniLog(const UniLog&) = delete;
     UniLog& operator=(const UniLog&) = delete;
 
-    // --- Logging Methods ---
+    // Enable move semantics for ownership transfer
+    UniLog(UniLog&& other) noexcept : handle_(other.handle_) {
+        other.handle_ = 0;
+    }
 
-    void log(int level, const std::string& msg, 
-             const std::string& file = "unknown", 
-             const std::string& line = "0", 
-             const std::string& func = "unknown", 
+    UniLog& operator=(UniLog&& other) noexcept {
+        if (this != &other) {
+            if (handle_ != 0) {
+                UniLog_Close(handle_);
+            }
+            handle_ = other.handle_;
+            other.handle_ = 0;
+        }
+        return *this;
+    }
+
+    GoUintptr handle() const {
+        return handle_;
+    }
+
+    // -------------------------------------------------------------------------
+    // Logging & Flush Methods
+    // -------------------------------------------------------------------------
+
+    void log(int level, const std::string& msg,
+             const std::string& file = "unknown",
+             const std::string& line = "0",
+             const std::string& func = "unknown",
              const std::string& module = "cpp") {
-        
         UniLog_LogWithMetadata(
-            handle_, level, 
-            const_cast<char*>(msg.c_str()), 
-            const_cast<char*>(file.c_str()), 
-            const_cast<char*>(line.c_str()), 
-            const_cast<char*>(func.c_str()), 
+            handle_, level,
+            const_cast<char*>(msg.c_str()),
+            const_cast<char*>(file.c_str()),
+            const_cast<char*>(line.c_str()),
+            const_cast<char*>(func.c_str()),
             const_cast<char*>(module.c_str())
         );
     }
 
-    void log_with_metadata(int level, const std::string& msg, 
-                           const std::string& file = "unknown", 
-                           const std::string& line = "0", 
-                           const std::string& func = "unknown", 
+    void log_with_metadata(int level, const std::string& msg,
+                           const std::string& file = "unknown",
+                           const std::string& line = "0",
+                           const std::string& func = "unknown",
                            const std::string& module = "cpp") {
         log(level, msg, file, line, func, module);
     }
@@ -121,10 +154,53 @@ public:
     void error(const std::string& msg) { log(ERROR, msg); }
     void critical(const std::string& msg) { log(CRITICAL, msg); }
 
-    // --- Configuration Methods ---
+    /**
+     * @brief Flush buffered log entries without closing the logger session.
+     * @return true when UniLog_FlushEx returns UNILOG_OK.
+     */
+    bool flush() {
+        return UniLog_FlushEx(handle_) == UNILOG_OK;
+    }
+
+    // -------------------------------------------------------------------------
+    // Configuration & Callback Methods
+    // -------------------------------------------------------------------------
 
     /**
-     * @brief Get a configuration value.
+     * @brief Read a configuration value into a caller-owned buffer via UniLog_Config_GetInto.
+     * @return true if found and copied into out_value, false otherwise.
+     */
+    bool try_get_config(const std::string& section, const std::string& key, std::string& out_value) {
+        std::vector<char> buf(64, '\0');
+        size_t required = 0;
+        int rc = UniLog_Config_GetInto(
+            handle_,
+            const_cast<char*>(section.c_str()),
+            const_cast<char*>(key.c_str()),
+            buf.data(),
+            buf.size(),
+            &required
+        );
+        if (rc == UNILOG_ERR_BUFFER_TOO_SMALL && required > 0) {
+            buf.resize(required, '\0');
+            rc = UniLog_Config_GetInto(
+                handle_,
+                const_cast<char*>(section.c_str()),
+                const_cast<char*>(key.c_str()),
+                buf.data(),
+                buf.size(),
+                &required
+            );
+        }
+        if (rc != UNILOG_OK) {
+            return false;
+        }
+        out_value.assign(buf.data());
+        return true;
+    }
+
+    /**
+     * @brief Get a configuration value, freeing returned storage via UniLog_FreeString.
      */
     std::string get_config(const std::string& section, const std::string& key, const std::string& default_val = "") {
         char* val = UniLog_Config_Get(handle_, const_cast<char*>(section.c_str()), const_cast<char*>(key.c_str()));
@@ -132,20 +208,21 @@ public:
             return default_val;
         }
         std::string result(val);
-        free(val); // CGO returns a C.CString which must be freed
+        UniLog_FreeString(val);
         return result;
     }
 
     /**
      * @brief Update a configuration value in memory.
+     * @return true when UniLog_Config_SetEx returns UNILOG_OK.
      */
-    void set_config(const std::string& section, const std::string& key, const std::string& value) {
-        UniLog_Config_Set(
-            handle_, 
-            const_cast<char*>(section.c_str()), 
-            const_cast<char*>(key.c_str()), 
+    bool set_config(const std::string& section, const std::string& key, const std::string& value) {
+        return UniLog_Config_SetEx(
+            handle_,
+            const_cast<char*>(section.c_str()),
+            const_cast<char*>(key.c_str()),
             const_cast<char*>(value.c_str())
-        );
+        ) == UNILOG_OK;
     }
 
     /**
@@ -177,17 +254,31 @@ public:
     }
 
     /**
-     * @brief Set a callback for live config updates.
+     * @brief Set a legacy single-argument callback for live config updates.
      */
-    void on_config_update(void (*cb)(const char*)) {
+    void on_config_update(config_update_cb cb) {
         UniLog_OnConfigUpdate(handle_, cb);
     }
 
     /**
-     * @brief Set a callback for notifications.
+     * @brief Set a handle-aware callback for live config updates.
      */
-    void set_notification_callback(void (*cb)(const char*)) {
+    bool on_config_update(UniLogConfigCallbackEx cb) {
+        return UniLog_OnConfigUpdateEx(handle_, cb) == UNILOG_OK;
+    }
+
+    /**
+     * @brief Set a legacy single-argument callback for notifications.
+     */
+    void set_notification_callback(UniLogNotifCallback cb) {
         UniLog_RegisterNotifCallback(handle_, cb);
+    }
+
+    /**
+     * @brief Set a handle-aware callback for notifications.
+     */
+    bool set_notification_callback(UniLogNotifCallbackEx cb) {
+        return UniLog_RegisterNotifCallbackEx(handle_, cb) == UNILOG_OK;
     }
 
 private:
@@ -231,6 +322,4 @@ private:
 #define UNILOG_CRITICAL(logger, msg) \
     (logger).log(UniLog::CRITICAL, (msg), __FILE__, std::to_string(__LINE__), __FUNCTION__, "cpp-module")
 
-
 #endif // UNIVERSAL_LOGGER_HPP
-

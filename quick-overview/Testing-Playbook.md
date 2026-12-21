@@ -41,7 +41,7 @@ Every release is verified against the following cross-platform matrix:
 | **Rust Facade** | Rust | Safe pointer wrapping, `#[track_caller]` & domain macros, Drop traits, FFI parity callback linking. | `unilog/rust/src/lib.rs` (Cargo tests) |
 | **C++ Facade** | C++ | RAII constructor session cleanups, 11-level macros, config/metadata roundtrips. | `unilog/cpp/test_unilog.cpp` (make test) |
 | **VBA Message Pump** | VBA | Zero-heap static buffer queries, Windows pump. | `unilog/vba/UniversalLogger.bas` |
-| **Polyglot Parity Audit** | Go / Polyglot | Automated Go header signature parity mapping. | `make audit` |
+| **Polyglot Contract Audit** | Go / Polyglot | Strict C header ABI signature, numeric level (1..11), allocator ownership, and live runtime `ctypes` verification. | `make audit` |
 
 ---
 
@@ -75,7 +75,7 @@ flowchart TD
 ### 1. The Dynamic Memory Sweep Tool (`test_leak_comparison.py`)
 This script compares memory growth under two FFI configurations:
 *   **Un-freed Config**: Invokes the FFI bridge without manual string pointer deallocations.
-*   **Freed Config**: Decodes raw void pointers to python string allocations and triggers `DistConf_FreeString(res_ptr)` immediately.
+*   **Freed Config**: Decodes raw void pointers to Python strings and triggers `UniLog_FreeString(res_ptr)` immediately.
 *   **Result**: Under a 50,000-query workload, the freed configuration achieves an **85.7% reduction** in memory growth (0.39 MB vs 2.73 MB), proving complete leak resolution.
 
 ---
@@ -126,7 +126,7 @@ VBA message pumps are manually verified using the Excel Mock workbook by registe
 ## ⚙️ Infrastructure & Environment Requirements
 
 *   **Local Development**: Always use the `standalone` profile (e.g. `standalone.yaml`) to run local tests without requiring a remote config server.
-*   **Environment Paths**: Ensure the linker search path includes the compiled `unilog/libunilog/` directory during execution:
-    *   **macOS**: `export DYLD_LIBRARY_PATH=$(PWD)/unilog/libunilog:$DYLD_LIBRARY_PATH`
-    *   **Linux**: `export LD_LIBRARY_PATH=$(PWD)/unilog/libunilog:$LD_LIBRARY_PATH`
-    *   **Windows**: Add `unilog/libunilog` path to the system `PATH` environment variable.
+*   **Environment Paths**: Ensure the linker search path includes the canonical compiled `libunilog/` directory during execution:
+    *   **macOS**: `export DYLD_LIBRARY_PATH=$(PWD)/libunilog:$DYLD_LIBRARY_PATH`
+    *   **Linux**: `export LD_LIBRARY_PATH=$(PWD)/libunilog:$LD_LIBRARY_PATH`
+    *   **Windows**: Add `libunilog` path to the system `PATH` environment variable.

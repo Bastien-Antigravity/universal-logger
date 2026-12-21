@@ -52,10 +52,10 @@ The project has transitioned to a **Shared Library First** approach:
 - **Multi-Language Parity**: Identical behavior, all 12 canonical log levels (11 active severity helpers + `NOTSET`), and structured log formats across Go, Python, Rust (`#[track_caller]`), C++, and VBA.
 - **Lock-Free Facade Gating**: Fast-path severity threshold checks and pre-computed `atomic.Pointer` metadata snapshots avoid mutexes and map sorting at the `UniLog` facade boundary (while downstream `flexible-logger` sinks use bounded channels and synchronized writers).
 - **DLL-Based Core**: One library to rule them all—fixes applied to the Go core benefit all languages instantly.
-- **Asynchronous Logging**: Non-blocking log dispatching across all supported languages.
-- **Dynamic Configuration**: Real-time configuration updates with language-native callback support and mutex-guarded FFI static buffers (`vba_buffer`, `last_error_buf`).
+- **Profile-Driven Logging Modes**: Supports both non-blocking async profiles (`standard`, `cloud`, `high_perf`, `async`) and synchronous/blocking profiles (`devel`, `minimal`, `audit`), with explicit `Flush()` / `UniLog_FlushEx()` across all languages.
+- **Dynamic Configuration**: Real-time configuration updates with multiplexed subscriber routing, handle-tagged FFI callbacks, caller-owned `UniLog_Config_GetInto` reads, and explicit error-reporting `UniLog_Config_SetEx` writes.
 - **State Inspection**: `GetLevel()` accessor across all facades for real-time verification of active log levels.
-- **Lifecycle Management**: Explicit `.Close()` / RAII / context-manager teardown that safely unbinds notification queues before closing channels.
+- **Lifecycle Management**: Explicit `.Close()` / RAII / context-manager teardown with lock-free in-flight session draining, callback goroutine synchronization, and refcounted shared config leases.
 
 ## 📊 Operational Profiles
 
@@ -81,12 +81,12 @@ Starting in **v1.1.7**, connection management is profile-driven:
 ## 🛠️ Project Structure
 
 - `src/`: Go core and CGO bridge implementation.
-- `unilog/`: Consolidated wrapper and library directory:
-  - `unilog/libunilog/`: Compiled shared libraries (`libunilog.dylib`, `libunilog.so`, `libunilog.h`).
-  - `unilog/python/`: Python facade with `UniLogger` wrapper.
-  - `unilog/rust/`: Rust `unilog-rs` crate and FFI integration.
-  - `unilog/vba/`: Excel/Access integration via Windows Message Pump.
-  - `unilog/cpp/`: C++ RAII wrapper header.
+- `libunilog/`: Canonical generated CGO shared library and single-source header (`libunilog.h`, `libunilog.dylib`/`.so`/`.dll`).
+- `unilog/`: Consolidated native language facades:
+  - `unilog/python/`: Python facade (`UniLog`, `ConfigUpdateListener`) with weak-reference listener cleanup.
+  - `unilog/rust/`: Rust `unilog-rs` crate with per-handle callback registry and panic containment.
+  - `unilog/vba/`: Excel/Access integration via Windows Message Pump and caller-owned buffer queries.
+  - `unilog/cpp/`: C++ RAII wrapper header compiling directly against `libunilog/libunilog.h`.
 
 ## 🚀 Quick Start (Shared Library)
 

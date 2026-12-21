@@ -15,6 +15,19 @@
 
 set -e
 
+LOCAL_ONLY=false
+for arg in "$@"; do
+    case "${arg}" in
+        --local-only)
+            LOCAL_ONLY=true
+            ;;
+        *)
+            echo "ERROR: Unknown argument '${arg}'. Supported options: --local-only" >&2
+            exit 1
+            ;;
+    esac
+done
+
 # Configuration
 PROJECT_ROOT=$(pwd)
 LIB_DIR="${PROJECT_ROOT}/libunilog"
@@ -31,14 +44,19 @@ rm -f "${LIB_DIR}"/libunilog.{so,dylib,dll,h}
 echo ">>> Building for macOS (local)..."
 go build -buildmode=c-shared -o "${LIB_DIR}/libunilog.dylib" "${BRIDGE_DIR}"
 
+if [ "${LOCAL_ONLY}" = true ]; then
+    echo ">>> Local-only build complete (--local-only requested). Artifacts are in: ${LIB_DIR}"
+    ls -lh "${LIB_DIR}"/libunilog.*
+    exit 0
+fi
+
 # -----------------------------------------------------------------------------
 # 2. CHECK DOCKER DAEMON
 # -----------------------------------------------------------------------------
 if ! docker info > /dev/null 2>&1; then
-    echo "ERROR: Docker daemon is not running. Cross-compilation for Linux and Windows requires Docker."
-    echo "Please start Docker Desktop on your Mac and try again."
-    # We continue so that macOS build is still usable
-    exit 0
+    echo "ERROR: Docker daemon is not running. Cross-compilation for Linux and Windows requires Docker." >&2
+    echo "Pass --local-only to build only the host macOS library, or start Docker Desktop and retry." >&2
+    exit 2
 fi
 
 if [[ "$(docker images -q ${IMAGE_NAME} 2> /dev/null)" == "" ]]; then

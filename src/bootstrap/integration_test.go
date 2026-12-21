@@ -317,3 +317,51 @@ DRAINED:
 		t.Fatal("Timed out waiting for notification after queue was drained")
 	}
 }
+
+// -----------------------------------------------------------------------------
+
+func TestConfigUpdateMultiplexingAndCloseHookUnsubscribe(t *testing.T) {
+	setupIsolatedBootstrapConfig(t)
+	sharedCfg, loggerA := Init("owner-svc", "standalone", "devel", "INFO", false, nil)
+	defer loggerA.Close()
+
+	// Registering an external subscriber must NOT clobber loggerA's automatic level sync
+	var externalHits int
+	unsubExt := sharedCfg.SubscribeConfigUpdate(func(update map[string]map[string]string) {
+		externalHits++
+	})
+	defer unsubExt()
+
+	// Create a second logger borrowing sharedCfg; its name must NOT clobber owner-svc
+	_, loggerB := InitWithOptions(BootstrapOptions{
+		Name:            "borrower-svc",
+		LoggerProfile:   "devel",
+		InitialLogLevel: utils.LevelInfo,
+		ExistingConfig:  sharedCfg,
+	})
+	if sharedCfg.Config.Common.Name != "owner-svc" {
+		t.Fatalf("Expected shared config Common.Name to stay 'owner-svc', got %q", sharedCfg.Config.Common.Name)
+	}
+
+	if err := sharedCfg.SetConfig("logger", "level", "DEBUG"); err != nil {
+		t.Fatalf("Failed to update logger.level to DEBUG: %v", err)
+	}
+	if loggerA.GetLevel() != utils.LevelDebug || loggerB.GetLevel() != utils.LevelDebug {
+		t.Fatalf("Expected both loggers to sync to DEBUG, got A=%v B=%v", loggerA.GetLevel(), loggerB.GetLevel())
+	}
+	if externalHits == 0 {
+		t.Fatal("Expected external subscriber to be invoked alongside logger level sync")
+	}
+
+	// Closing loggerB must unsubscribe its level hook while keeping loggerA active
+	loggerB.Close()
+	if err := sharedCfg.SetConfig("logger", "level", "ERROR"); err != nil {
+		t.Fatalf("Failed to update logger.level to ERROR: %v", err)
+	}
+	if loggerA.GetLevel() != utils.LevelError {
+		t.Fatalf("Expected loggerA to sync to ERROR after loggerB closed, got %v", loggerA.GetLevel())
+	}
+	if loggerB.GetLevel() != utils.LevelDebug {
+		t.Fatalf("Expected closed loggerB to stop receiving level updates, got %v", loggerB.GetLevel())
+	}
+}

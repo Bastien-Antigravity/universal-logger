@@ -29,6 +29,7 @@ verify-standalone:
 build-lib shared-lib core:
 	@echo "Building CGO shared library libunilog (version $(VERSION))..."
 	@mkdir -p libunilog
+	@rm -f unilog/libunilog/libunilog.* unilog/python/unilog/libunilog.*
 	@OS=$$(uname -s); \
 	case "$$OS" in \
 		Darwin) \
@@ -50,6 +51,7 @@ test:
 	pytest unilog/python
 	make test -C unilog/cpp
 	cd unilog/rust && cargo test
+	$(MAKE) audit
 
 audit:
 	@echo "Running polyglot parity audit..."
@@ -60,5 +62,6 @@ clean:
 	rm -rf dist build bin *.egg-info target/ logs/ *.log src/bootstrap/logs/ unilog/python/logs/ unilog/cpp/logs/
 	rm -f libunilog/*.dylib libunilog/*.so libunilog/*.dll
 	rm -f unilog/libunilog/*.dylib unilog/libunilog/*.so unilog/libunilog/*.dll
+	rm -f unilog/python/unilog/libunilog.*
 	find . -type d -name "__pycache__" -exec rm -rf {} +
 	find . -type d -name ".pytest_cache" -exec rm -rf {} +

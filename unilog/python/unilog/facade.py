@@ -4,7 +4,8 @@
 =============================================================================
 ESSENTIAL PROCESS:
 Primary Python facade for the universal-logger library, providing synchronous
-and asynchronous logging methods, caller stack inspection, and CGO bridge interop.
+and asynchronous logging methods, caller stack inspection, explicit error-checked
+config/flush calls, and CGO bridge interop.
 
 DATA FLOW:
 1. Input: Application log messages, log levels, metadata, and config keys.
@@ -20,11 +21,12 @@ KEY PARAMETERS:
 """
 
 from asyncio import get_running_loop as asyncioGetRunningLoop
-from ctypes import c_int as ctypeC_int, string_at as ctypeStringAt
+from ctypes import c_int as ctypesCInt, string_at as ctypesStringAt
 from json import dumps as jsonDumps, loads as jsonLoads
 from os.path import basename as osPathBasename
 from sys import _getframe as sysGetFrame, stderr as sysStderr
-from typing import Any as typeAny, Callable as typeCallable, Dict as typeDict, List as typeList, Optional as typeOptional, Set as typeSet, Tuple as typeTuple, Union as typeUnion
+from typing import Any as typeAny, Callable as typeCallable, Dict as typeDict, List as typeList, Optional as typeOptional, Tuple as typeTuple, Union as typeUnion
+from weakref import WeakSet as weakrefWeakSet
 
 from .models import LogLevel
 from .listeners import ConfigUpdateListener
@@ -56,15 +58,17 @@ class UniLog:
             app_name.encode('utf-8'),
             config_profile.encode('utf-8'),
             logger_profile.encode('utf-8'),
-            ctypeC_int(int(level_val)),
-            ctypeC_int(1 if use_local_notifier else 0),
+            ctypesCInt(int(level_val)),
+            ctypesCInt(1 if use_local_notifier else 0),
             config_handle
         )
+        if not self._handle:
+            raise RuntimeError("UniLog_Init returned invalid null handle.")
         self._min_level: int = int(level_val)
         self._callback_ref: typeOptional[typeAny] = None  # Keep reference to avoid GC
         self._notif_callback_ref: typeOptional[typeAny] = None
         self._sync_subscribers: typeList[typeCallable[[typeDict[str, typeAny]], None]] = []
-        self._async_listeners: typeSet[ConfigUpdateListener] = set()
+        self._async_listeners: weakrefWeakSet[ConfigUpdateListener] = weakrefWeakSet()
         self._initialized_bridge: bool = False
 
     # -----------------------------------------------------------------------------------------------
@@ -88,6 +92,14 @@ class UniLog:
     def schedule(self, msg: str) -> None: self._log(LogLevel.SCHEDULE, msg)
     def report(self, msg: str) -> None: self._log(LogLevel.REPORT, msg)
     def stream(self, msg: str) -> None: self._log(LogLevel.STREAM, msg)
+
+    # Async Specialized Domain Methods
+    async def async_logon(self, msg: str) -> None: await self._async_log(LogLevel.LOGON, msg)
+    async def async_logout(self, msg: str) -> None: await self._async_log(LogLevel.LOGOUT, msg)
+    async def async_trade(self, msg: str) -> None: await self._async_log(LogLevel.TRADE, msg)
+    async def async_schedule(self, msg: str) -> None: await self._async_log(LogLevel.SCHEDULE, msg)
+    async def async_report(self, msg: str) -> None: await self._async_log(LogLevel.REPORT, msg)
+    async def async_stream(self, msg: str) -> None: await self._async_log(LogLevel.STREAM, msg)
 
     # -----------------------------------------------------------------------------------------------
 
@@ -126,16 +138,34 @@ class UniLog:
         if not res_ptr:
             return default
         try:
-            return ctypeStringAt(res_ptr).decode('utf-8')
+            return ctypesStringAt(res_ptr).decode('utf-8')
         finally:
-            if hasattr(lib, "DistConf_FreeString"):
-                lib.DistConf_FreeString(res_ptr)
+            lib.UniLog_FreeString(res_ptr)
 
     # -----------------------------------------------------------------------------------------------
 
     def set_config(self, section: str, key: str, value: str) -> None:
-        """Update a configuration value in the memory configuration."""
-        lib.UniLog_Config_Set(self._handle, section.encode('utf-8'), key.encode('utf-8'), value.encode('utf-8'))
+        """Update a configuration value and raise RuntimeError if the Go core reports a failure."""
+        if not self._handle:
+            raise RuntimeError("UniLog session is closed")
+        rc = lib.UniLog_Config_SetEx(
+            self._handle,
+            section.encode('utf-8'),
+            key.encode('utf-8'),
+            value.encode('utf-8'),
+        )
+        if rc != 0:
+            raise RuntimeError(f"UniLog_Config_SetEx failed for [{section}.{key}] with code {rc}")
+
+    # -----------------------------------------------------------------------------------------------
+
+    def flush(self) -> None:
+        """Flush buffered log entries to underlying sinks and raise on error."""
+        if not self._handle:
+            raise RuntimeError("UniLog session is closed")
+        rc = lib.UniLog_FlushEx(self._handle)
+        if rc != 0:
+            raise RuntimeError(f"UniLog_FlushEx failed with code {rc}")
 
     # -----------------------------------------------------------------------------------------------
 
@@ -150,14 +180,14 @@ class UniLog:
                 self._min_level = int(LogLevel.from_str(str(logger_section["level"])))
 
             # 1. Dispatch to synchronous subscribers
-            for cb in self._sync_subscribers:
+            for cb in list(self._sync_subscribers):
                 try:
                     cb(data)
                 except Exception as err:
                     sysStderr.write(f"UniLog : subscriber callback failed ({err})\n")
 
             # 2. Dispatch to asynchronous listeners (thread-safe)
-            for listener in list(self._async_listeners):  # Copy list to avoid concurrent mutation
+            for listener in list(self._async_listeners):
                 listener._put(data)
         except Exception as err:
             sysStderr.write(f"UniLog : failed to dispatch config update ({err})\n")
@@ -268,10 +298,20 @@ class UniLog:
 
     # Release the logger session and free shared memory resources
     def close(self) -> None:
-        """Manually release the logger session and associated resources."""
-        if hasattr(self, '_handle') and self._handle:
-            lib.UniLog_Close(self._handle)
+        """Manually release the logger session, draining Go callbacks before releasing Python closures."""
+        handle = getattr(self, '_handle', None)
+        if handle:
             self._handle = None
+            lib.UniLog_Close(handle)
+        if hasattr(self, '_async_listeners'):
+            for listener in list(self._async_listeners):
+                listener.close()
+            self._async_listeners.clear()
+        if hasattr(self, '_sync_subscribers'):
+            self._sync_subscribers.clear()
+        self._callback_ref = None
+        self._notif_callback_ref = None
+        self._initialized_bridge = False
 
     # -----------------------------------------------------------------------------------------------
 

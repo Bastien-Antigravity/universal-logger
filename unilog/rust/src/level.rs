@@ -1,6 +1,6 @@
 //! ESSENTIAL PROCESS:
 //! Defines the canonical Bastien-Antigravity LogLevel enum for the Rust universal-logger
-//! crate and provides C integer conversion matching flexible-logger/src/models/level.go.
+//! crate and provides C/Go integer conversions matching flexible-logger/src/models/level.go.
 //!
 //! DATA FLOW:
 //! 1. Maps canonical numeric severity codes (1..11) between Rust enum variants and libunilog C ABI.
@@ -30,8 +30,8 @@ pub enum LogLevel {
 //-----------------------------------------------------------------------------------------------
 
 impl LogLevel {
-    /// Converts a raw C integer severity returned by libunilog into a canonical LogLevel.
-    pub fn from_c_int(level: c_int) -> Self {
+    /// Converts a raw GoInt (i64) severity returned by libunilog into a canonical LogLevel.
+    pub fn from_raw(level: i64) -> Self {
         match level {
             1 => LogLevel::Debug,
             2 => LogLevel::Stream,
@@ -46,5 +46,10 @@ impl LogLevel {
             11 => LogLevel::Critical,
             _ => LogLevel::Info,
         }
+    }
+
+    /// Converts a raw C integer severity returned by libunilog into a canonical LogLevel.
+    pub fn from_c_int(level: c_int) -> Self {
+        Self::from_raw(level as i64)
     }
 }

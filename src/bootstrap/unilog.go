@@ -72,8 +72,8 @@ func InitWithOptions(opts BootstrapOptions) (*config.DistConfig, interfaces.Logg
 		distConfig = config.NewDistributedConfig(opts.ConfigProfile)
 	}
 
-	// 2. Synchronize Service Name
-	if opts.Name != "" && distConfig.Config != nil {
+	// 2. Synchronize Service Name without clobbering an injected shared config's existing name
+	if opts.Name != "" && distConfig.Config != nil && (opts.ExistingConfig == nil || distConfig.Config.Common.Name == "") {
 		distConfig.Config.Common.Name = opts.Name
 	}
 
@@ -126,14 +126,15 @@ func InitWithOptions(opts BootstrapOptions) (*config.DistConfig, interfaces.Logg
 		}
 	}
 
-	// 6. Register automatic LogLevel update from config
-	distConfig.OnConfigUpdate(func(update map[string]map[string]string) {
+	// 6. Register automatic LogLevel update from config and detach on Close()
+	unsubLevelSync := distConfig.SubscribeConfigUpdate(func(update map[string]map[string]string) {
 		if section, ok := update["logger"]; ok {
 			if levelStr, ok := section["level"]; ok {
 				unilog.SetLevel(logger_models.ParseLevel(levelStr))
 			}
 		}
 	})
+	unilog.AddCloseHook(unsubLevelSync)
 
 	return distConfig, unilog
 }

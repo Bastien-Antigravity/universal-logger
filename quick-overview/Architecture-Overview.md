@@ -18,7 +18,7 @@ This document provides the definitive architectural design, layered facade topol
 
 ## 🏗️ Architectural Philosophy & Layered Facade
 
-The `universal-logger` adheres to a strict **Layered Facade** architectural pattern. At its core is a Go-native central telemetry engine that consolidates connection management, resilience retry pipelines, and high-throughput serialization. This core is compiled into a single shared dynamic library (`.dll`, `.so`, `.dylib`) and exposed via a stable, zero-allocation C ABI.
+The `universal-logger` adheres to a strict **Layered Facade** architectural pattern. At its core is a Go-native central telemetry engine that consolidates connection management, resilience retry pipelines, and high-throughput serialization. This core is compiled into a single shared dynamic library (`.dll`, `.so`, `.dylib`) and exposed via a stable C ABI with pre-conversion severity gating and library-owned memory management (`UniLog_FreeString` / `UniLog_Config_GetInto`).
 
 Native language facades wrap this raw boundary, providing idiomatic APIs tailored for Python, Rust, C++, and VBA without re-implementing transport and aggregation complexity in each runtime.
 
@@ -40,7 +40,7 @@ flowchart TD
 
     subgraph FFI_Boundary [CGO / FFI Bridge boundary]
         direction TB
-        Sanitizer["sanitizeFFIString<br>(TrimSpace & \\x00 Stripping)"]:::bridge
+        Sanitizer["sanitizeFFIString<br>(Cold-Path Init & Profile Cleaning)"]:::bridge
         BufferGate{Entrypoint Gate}:::bridge
         
         %% Paths
@@ -50,8 +50,8 @@ flowchart TD
 
     subgraph Memory_Hardening [Memory Hardening Layer]
         direction TB
-        VbaBuf["vbaBuffer (Global 4KB Static Array)<br>Mutex-Protected config queries"]:::memory
-        PyFree["DistConf_FreeString<br>Python manual C-heap deallocation"]:::memory
+        GetInto["UniLog_Config_GetInto<br>Caller-owned buffer queries"]:::memory
+        FreeStr["UniLog_FreeString<br>Library-owned C-heap deallocation"]:::memory
     end
     style Memory_Hardening fill:#faf5ff,stroke:#d8b4fe,stroke-width:2px
 
@@ -72,11 +72,11 @@ flowchart TD
     Rs --> Sanitizer
     Cpp --> Sanitizer
     
-    BufferGate -->|VBA Safe Config Path| VbaBuf
-    BufferGate -->|Standard Config Path| PyFree
+    BufferGate -->|Caller Buffer Path| GetInto
+    BufferGate -->|Allocated String Path| FreeStr
     
-    VbaBuf --> Go_Core
-    PyFree --> Go_Core
+    GetInto --> Go_Core
+    FreeStr --> Go_Core
 ```
 
 ---
@@ -90,53 +90,51 @@ The central engine orchestrates active telemetry and configuration configuration
 *   **Defensive Marshaling**: Implements strict YAML tags (`yaml:"-"`) on internal telemetry channels to guarantee that file loading does not trigger runtime thread panics.
 *   **Asynchronous Queues & Safe Teardown**: Decouples active processes from logging I/O. Explicit `.Close()` unbinds `LocalNotifier` queues before closing owned channels so concurrent callers cannot panic.
 
-### 2. FFI Boundary & Input Sanitizer (`sanitizeFFIString`)
+### 2. FFI Boundary & Cold-Path Input Sanitizer (`sanitizeFFIString`)
 CGO serves as the gatekeeper between native system runtimes and the Go runtime:
-*   **Whitespace Trimming**: Automatically strips leading/trailing spaces, tabs, and carriage returns from incoming FFI string buffers.
-*   **Null-Byte Stripping**: Truncates trailing or embedded null terminators (`\x00`). This ensures that string comparisons in the Go core match configuration profiles perfectly and prevents buffer misalignments or dynamic memory pointer truncations.
-*   **Hot-Path Filtering & Static Error Buffers**: `UniLog_LogWithMetadata` short-circuits suppressed levels before allocating `C.GoString` copies, and `DistConf_*` error state uses a mutex-guarded static `last_error_buf` instead of `strdup`/`free` or thread-local storage.
+*   **Cold-Path Profile Sanitization**: On session boot (`UniLog_Init` and `DistConf_New`), `sanitizeFFIString` strips leading/trailing whitespace and embedded null bytes (`\x00`) so configuration and logger profile lookups match cleanly without imposing extra scanning overhead on the steady-state logging hot path.
+*   **Hot-Path Severity Gating & Atomic Lifecycle**: `UniLog_LogWithMetadata` acquires a lock-free atomic session reference and short-circuits suppressed levels before allocating `C.GoString` copies; `UniLog_Close` drains all in-flight operations and background callback goroutines before closing sinks or releasing refcounted shared config leases.
 
 ### 3. Native Language Facades
-Each wrapper provides client features that align perfectly with runtime expectations:
-*   **Python**: Integrates `ctypes` bindings with native `asyncio` loop callbacks, cached `_min_level` hot-path short-circuiting, and `async for` listener loops.
-*   **Rust**: Bundled in `unilog-rs` using `#[track_caller]` (`std::panic::Location::caller()`) on all 11 severity helpers plus matching macros and RAII `Drop` cleanup (clearing global callback slots).
-*   **C++**: Implements lightweight RAII wrappers supporting all 11 log levels, caller-capturing macros, and `on_config_update` callbacks.
-*   **VBA / Excel**: Employs a **Windows Message-Based Proxy** via a hidden `HWND_MESSAGE` message window to translate multi-threaded Go callbacks safely into Excel's single-threaded, thread-local memory space.
+Each wrapper provides client features that align with its runtime expectations:
+*   **Python**: Integrates `ctypes` bindings with native `asyncio` loop callbacks, cached `_min_level` hot-path short-circuiting, `WeakSet`-backed `ConfigUpdateListener` cleanup (`aclose()` / `async with`), and `UniLog_FreeString` deallocation.
+*   **Rust**: Bundled in `unilog-rs` using `#[track_caller]` (`std::panic::Location::caller()`) on all 11 severity helpers plus matching macros, per-handle callback registries (`UniLog_OnConfigUpdateEx` / `UniLog_RegisterNotifCallbackEx`) wrapped in `catch_unwind`, `UniLog_FreeString`, explicit `flush()` / `try_set_config()`, and RAII `Drop` cleanup.
+*   **C++**: Compiles directly against `libunilog/libunilog.h`, providing RAII + move semantics, all 11 log levels, caller-capturing macros, `UniLog_FreeString`, caller-owned `try_get_config()`, `bool set_config()`, `bool flush()`, and handle-aware callbacks.
+*   **VBA / Excel**: Employs a **Windows Message-Based Proxy** via a hidden `HWND_MESSAGE` message window that unregisters its `HWND` from Go (`UniLog_RegisterVBAWindow handle, 0, 0`) and drains queued messages via `PeekMessageA` before destroying the window, plus caller-owned `UniLog_Config_GetInto` queries.
 
 ---
 
 ## 🔒 Concurrency, Thread Safety & Performance
 
-*   **Serialized State Gate**: All dynamic session mappings (`uintptr` -> `Session`) and settings updates within the Go core are serialized via an internal `sync.Mutex`.
-*   **Zero-Serialization Handle Routing**: Telemetry invocations routing across the CGO boundary are passed as lightweight integer handles (Session IDs) to prevent expensive data marshalling or heap copies between languages.
-*   **Non-Blocking Delivery**: Calls to log methods return immediately. Payloads are placed on background ring buffers for network dispatching, ensuring that logging calls do not block the application's critical execution paths.
+*   **Lock-Free Session Guard & Serialized Callbacks**: Active session handles live in `sync.Map` with lock-free atomic in-flight refcounting (`acquireSession` / `release` / `closeAndWait`), while live configuration and notification callbacks run on dedicated per-session FIFO goroutines drained synchronously by `UniLog_Close`.
+*   **Integer Handle Routing**: Telemetry invocations routing across the CGO boundary pass lightweight `uintptr` session handles rather than raw Go pointers.
+*   **Profile-Specific Delivery Semantics**: Async profiles (`standard`, `cloud`, `high_perf`, `async`) enqueue entries onto bounded ring buffers in `flexible-logger`, while blocking profiles (`devel`, `minimal`, `audit`) write synchronously to their configured sinks. Python `async_*` methods offload the C call to the asyncio executor to avoid stalling the event loop.
 
 ---
 
 ## ♻️ Resource Lifecycle & Memory Hardening
 
-Dynamic memory boundaries across languages are highly vulnerable to garbage collection desynchronizations and heap leaks. The repository enforces strict memory cleanup models:
+Dynamic memory boundaries across languages require explicit ownership contracts. The repository enforces three memory-safety protocols:
 
-### 1. The Python Explicit Deallocation Protocol (FEAT-011)
-*   **The Leak**: Setting a Python ctypes return type to `c_char_p` triggers automated conversion to a native Python string, dropping the C heap allocation address and preventing deallocation.
-*   **Hardening**: Dynamic string lookups are bound to `c_void_p`. The Python facade reads the pointer, decodes the raw bytes, and guarantees C-heap recovery by executing `DistConf_FreeString` inside a standard `finally` block:
+### 1. Library-Owned Deallocation (`UniLog_FreeString`)
+*   **The Risk**: Calling consumer-side `free()` on strings allocated inside `libunilog` breaks on platforms with mismatched CRTs (such as MinGW DLLs consumed by MSVC C++/Rust), and Python `c_char_p` return types drop raw heap addresses.
+*   **Hardening**: `UniLog_Config_Get` returns a heap-allocated string freed exclusively via `UniLog_FreeString(ptr)` across Python (`c_void_p` + `finally`), Rust, C++, and VBA:
     ```python
-    res_ptr = lib.UniLog_Config_Get(self.handle, section, key)
+    res_ptr = lib.UniLog_Config_Get(self._handle, section, key)
     try:
         if res_ptr:
-            return ctypes.string_at(res_ptr).decode('utf-8')
+            return ctypeStringAt(res_ptr).decode('utf-8')
         return default
     finally:
-        if res_ptr:
-            lib.DistConf_FreeString(res_ptr)
+        lib.UniLog_FreeString(res_ptr)
     ```
 
-### 2. The VBA Zero-Allocation static Buffer Protocol (FEAT-003)
-*   **The Leak**: Excel/VBA cannot reliably track or free heap memory allocated by external dynamic libraries.
-*   **Hardening**: Implements the **Purger Rule** via a global 4KB static array (`vbaBuffer`) inside the CGO core. Config queries route via `UniLog_Config_Get_Safe`, which serializes buffer access via mutex, copies the config string into `vbaBuffer`, and returns a static address. VBA reads it instantly using `StringFromPtr`, achieving **zero C-heap dynamic allocations**.
+### 2. Caller-Owned Buffer Queries (`UniLog_Config_GetInto`) & Legacy Single-Thread VBA Buffer
+*   **Preferred Path**: `UniLog_Config_GetInto(handle, section, key, outBuf, capacity, &required)` writes directly into caller-owned memory (returning `UNILOG_ERR_BUFFER_TOO_SMALL` and exact `required` byte count when resizing is needed), eliminating both heap allocations and shared-buffer races.
+*   **Legacy Compatibility**: `UniLog_Config_Get_Safe` retains the static `vba_buffer[4096]` solely for single-threaded synchronous VBA callers (writes are mutex-serialized, while concurrent multi-thread callers should always use `UniLog_Config_GetInto` or `UniLog_Config_Get`).
 
-### 3. Native RAII Cleanup
-Client wrappers implement standard automatic destructors to prevent orphaned Go sessions:
-*   **Rust**: Implements `Drop` to automatically close active connections when the instance goes out of scope.
-*   **C++**: The class destructor automatically invokes the closing C ABI function.
-*   **Python**: Automatically triggers `.close()` via the `__del__` method.
+### 3. Native RAII & Shared Config Lease Cleanup
+Client wrappers close their handles deterministically, and borrowed `configHandle` sessions hold reference-counted leases so closing an original owner does not invalidate still-active sibling sessions:
+*   **Rust**: `Drop` calls `UniLog_Close` first (draining callbacks) and then removes only its own handle from the per-session callback registries.
+*   **C++**: Move-only RAII destructor invokes `UniLog_Close`.
+*   **Python**: Explicit `.close()` / `with` / `async with` drains callbacks and clears listener references (`__del__` acts as fallback).

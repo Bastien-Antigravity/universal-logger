@@ -43,6 +43,8 @@ type UniLog struct {
 	Metadata       map[string]string
 	metaMu         sync.RWMutex
 	atomicMeta     atomic.Pointer[metaSnapshot]
+	closeHooksMu   sync.Mutex
+	closeHooks     []func()
 	closeOnce      sync.Once
 }
 
@@ -321,9 +323,29 @@ func (s *UniLog) Flush() error {
 
 // -----------------------------------------------------------------------------
 
+// AddCloseHook registers a teardown callback invoked once during Close().
+func (s *UniLog) AddCloseHook(fn func()) {
+	if fn == nil {
+		return
+	}
+	s.closeHooksMu.Lock()
+	s.closeHooks = append(s.closeHooks, fn)
+	s.closeHooksMu.Unlock()
+}
+
+// -----------------------------------------------------------------------------
+
 // Close closes the underlying logger idempotently and unbinds local notification queues safely.
 func (s *UniLog) Close() {
 	s.closeOnce.Do(func() {
+		s.closeHooksMu.Lock()
+		hooks := s.closeHooks
+		s.closeHooks = nil
+		s.closeHooksMu.Unlock()
+		for _, hook := range hooks {
+			hook()
+		}
+
 		if wrapper, ok := s.Logger.(*profiles.NotifLoggerWrapper); ok {
 			wrapper.SetLocalNotifQueue(nil)
 		}

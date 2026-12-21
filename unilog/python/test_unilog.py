@@ -116,6 +116,20 @@ class TestUnilog(unitTestCase):
             logger.set_level(LogLevel.DEBUG)
             self.assertEqual(logger.get_level(), LogLevel.DEBUG)
 
+    def test_flush_and_closed_session_errors(self):
+        """Verify flush() succeeds on live sessions and set_config/flush raise after close()."""
+        logger = UniLog(config_profile="standalone", app_name="test-flush-close", logger_profile="devel", log_level="INFO")
+        logger.set_config("py_flush", "status", "ok")
+        self.assertEqual(logger.get_config("py_flush", "status"), "ok")
+        logger.info("python flush verification")
+        logger.flush()
+        logger.close()
+
+        with self.assertRaises(RuntimeError):
+            logger.set_config("py_flush", "after_close", "fail")
+        with self.assertRaises(RuntimeError):
+            logger.flush()
+
 
 ##########################################################################
 # Entry point

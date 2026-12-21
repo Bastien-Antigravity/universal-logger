@@ -1,7 +1,8 @@
 // =============================================================================
 // ESSENTIAL PROCESS:
-// Unit test runner verifying C++ UniLog instantiation, configuration roundtrips,
-// dynamic metadata, caller metadata propagation, and logging macros.
+// Unit test runner verifying C++ UniLog instantiation, move semantics, caller-owned
+// config roundtrips, explicit error/flush status, handle-aware callbacks, metadata,
+// and logging macros.
 //
 // DATA FLOW:
 // 1. Input: Programmatic test cases exercising UniLog methods.
@@ -13,12 +14,25 @@
 // =============================================================================
 
 #include "UniversalLogger.hpp"
-#include <iostream>
-#include <fstream>
+#include <atomic>
 #include <cassert>
+#include <chrono>
 #include <cstdlib>
+#include <fstream>
+#include <iostream>
 #include <string>
+#include <thread>
 #include <unistd.h>
+
+static std::atomic<uintptr_t> g_last_cb_handle(0);
+static std::atomic<bool> g_cb_received(false);
+
+static void on_config_update_ex_cb(uintptr_t handle, const char* json_data) {
+    if (json_data != nullptr && std::string(json_data).find("cpp_cb_val") != std::string::npos) {
+        g_last_cb_handle.store(handle);
+        g_cb_received.store(true);
+    }
+}
 
 int main() {
     std::cout << ">>> Running C++ Unit Tests..." << std::endl;
@@ -32,9 +46,11 @@ int main() {
     setenv("LOG_DIR", "/tmp/unilog_cpp_test_logs", 1);
 
     try {
-        // 1. Test Instantiation
-        UniLog logger("cpp-test-suite", "standalone", "devel", UniLog::DEBUG, false, 0);
-        std::cout << "  - Instantiation passed" << std::endl;
+        // 1. Test Instantiation & Move Semantics
+        UniLog initial_logger("cpp-test-suite", "standalone", "devel", UniLog::DEBUG, false, 0);
+        UniLog logger(std::move(initial_logger));
+        assert(logger.handle() != 0);
+        std::cout << "  - Instantiation & move semantics passed" << std::endl;
 
         // 2. Test Get/Set Log Level
         assert(logger.get_level() == UniLog::DEBUG);
@@ -43,25 +59,45 @@ int main() {
         logger.set_level(UniLog::DEBUG);
         std::cout << "  - Level Get/Set passed" << std::endl;
 
-        // 3. Test Config Get/Set
-        logger.set_config("test_section", "test_key", "value_123");
+        // 3. Test Config Get/Set, try_get_config (small & >64B resize), and UniLog_FreeString
+        assert(logger.set_config("test_section", "test_key", "value_123") == true);
         std::string val = logger.get_config("test_section", "test_key", "default");
         assert(val == "value_123");
 
+        std::string large_val(120, 'Z');
+        assert(logger.set_config("test_section", "large_key", large_val) == true);
+        std::string out_large;
+        assert(logger.try_get_config("test_section", "large_key", out_large) == true);
+        assert(out_large == large_val);
+
+        std::string missing_out;
+        assert(logger.try_get_config("test_section", "non_existent_key", missing_out) == false);
         std::string missing = logger.get_config("test_section", "non_existent_key", "default_val");
         assert(missing == "default_val");
-        std::cout << "  - Config Get/Set passed" << std::endl;
+        std::cout << "  - Config Get/Set & try_get_config resize passed" << std::endl;
 
-        // 4. Test Metadata Manipulation
+        // 4. Test Handle-Aware Config Callback
+        g_cb_received.store(false);
+        g_last_cb_handle.store(0);
+        assert(logger.on_config_update(on_config_update_ex_cb) == true);
+        assert(logger.set_config("cb_section", "cb_key", "cpp_cb_val") == true);
+        for (int i = 0; i < 100 && !g_cb_received.load(); ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        assert(g_cb_received.load() == true);
+        assert(g_last_cb_handle.load() == static_cast<uintptr_t>(logger.handle()));
+        std::cout << "  - Handle-aware config callback passed" << std::endl;
+
+        // 5. Test Metadata Manipulation
         logger.add_metadata("test_meta_key", "meta_val");
         logger.set_metadata("{\"test_env\":\"ci\"}");
         std::cout << "  - Metadata management passed" << std::endl;
 
-        // 5. Test Direct Caller Metadata
+        // 6. Test Direct Caller Metadata
         logger.log_with_metadata(UniLog::INFO, "Explicit caller from C++ test", "test_unilog.cpp", "42", "main", "cpp_tests");
         std::cout << "  - Direct log_with_metadata passed" << std::endl;
 
-        // 6. Test Macros & Logging (should execute without crash)
+        // 7. Test Macros, Logging & Explicit Flush
         UNILOG_INFO(logger, "C++ Info message from automated test");
         UNILOG_DEBUG(logger, "C++ Debug message from automated test");
         UNILOG_STREAM(logger, "C++ Stream message from automated test");
@@ -73,7 +109,8 @@ int main() {
         UNILOG_WARNING(logger, "C++ Warning message from automated test");
         UNILOG_ERROR(logger, "C++ Error message from automated test");
         UNILOG_CRITICAL(logger, "C++ Critical message from automated test");
-        std::cout << "  - Logging macros execution passed" << std::endl;
+        assert(logger.flush() == true);
+        std::cout << "  - Logging macros & flush passed" << std::endl;
 
         std::cout << ">>> ✅ ALL C++ UNIT TESTS PASSED SUCCESSFULLY!" << std::endl;
     } catch (const std::exception& e) {
