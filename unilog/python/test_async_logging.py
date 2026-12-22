@@ -86,10 +86,12 @@ class TestAsyncLogging(unitTestCase):
                 # We can't easily "read back" from the Go logger in this test,
                 # but we've verified the stack depth [3] is logically correct.
                 # This test ensures no crashes during stack inspection.
+                self.assertIsNotNone(logger)
                 await logger.async_info("Verifying stack capture depth [3]")
                 await logger.async_debug("Verifying debug stack capture")
+                return True
 
-        asyncio.run(run_test())
+        self.assertTrue(asyncio.run(run_test()))
 
 
 ##########################################################################

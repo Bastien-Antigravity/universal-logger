@@ -59,6 +59,9 @@ class TestUnilog(unitTestCase):
             # Test configuration getting (standalone has some defaults)
             val = logger.get_config("logger", "level", "not_found")
             print(f"Logged level from config: {val}")
+            self.assertIsNotNone(logger)
+            self.assertIsInstance(val, str)
+            self.assertEqual(logger.get_level(), LogLevel.DEBUG)
 
     # def test_config_updates(self):
     #     # This test is more complex due to the Go-Python callback deadlock potential
@@ -101,6 +104,9 @@ class TestUnilog(unitTestCase):
             }
             logger.set_metadata(meta)
             logger.info("Log with bulk metadata")
+            self.assertIsNotNone(logger)
+            self.assertEqual(meta["system"], "antigravity")
+            self.assertIsInstance(logger.get_level(), LogLevel)
 
     def test_dynamic_level_transitions(self):
         """Verify dynamic log level adjustments through string and enum inputs."""
