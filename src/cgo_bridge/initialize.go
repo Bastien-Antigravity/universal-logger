@@ -16,6 +16,10 @@ package main
 
 /*
 #include <stdlib.h>
+
+#ifndef UNILOG_ABI_VERSION
+#define UNILOG_ABI_VERSION 2
+#endif
 */
 import "C"
 
@@ -234,6 +238,18 @@ func sanitizeFFIString(cStr *C.char) string {
 	goStr = strings.ReplaceAll(goStr, "\x00", "")
 	// Trim surrounding spaces, tabs, and newlines
 	return strings.TrimSpace(goStr)
+}
+
+// -----------------------------------------------------------------------------
+
+// UnilogABIVersion defines the strict C ABI contract version for libunilog.
+// Increment whenever any exported UniLog_* or DistConf_* C signature, ownership
+// rule, or canonical status/level constant changes.
+const UnilogABIVersion = 2
+
+//export UniLog_GetABIVersion
+func UniLog_GetABIVersion() C.int {
+	return C.int(UnilogABIVersion)
 }
 
 // -----------------------------------------------------------------------------

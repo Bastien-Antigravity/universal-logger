@@ -67,6 +67,15 @@ public:
            int log_level = INFO,
            bool use_local_notifier = false,
            uintptr_t config_handle = 0) {
+        const int abi = UniLog_GetABIVersion();
+        if (abi != UNILOG_ABI_VERSION) {
+            throw std::runtime_error(
+                "UniversalLogger ABI mismatch: expected ABI v" +
+                std::to_string(UNILOG_ABI_VERSION) + ", loaded libunilog ABI v" +
+                std::to_string(abi)
+            );
+        }
+
         handle_ = UniLog_Init(
             const_cast<char*>(app_name.c_str()),
             const_cast<char*>(config_profile.c_str()),

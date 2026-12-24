@@ -60,6 +60,7 @@ CANONICAL_LEVELS: typeDict[str, int] = {
 }
 
 REQUIRED_UNILOG_SYMBOLS: typeList[str] = [
+    "UniLog_GetABIVersion",
     "UniLog_Init",
     "UniLog_Close",
     "UniLog_FreeString",
@@ -494,6 +495,8 @@ def verify_runtime_contracts() -> typeList[str]:
     lib = ctypesCDLL(lib_path)
     cb_ex_type = ctypesCFUNCTYPE(None, ctypesCSizeT, ctypesCCharP)
 
+    lib.UniLog_GetABIVersion.argtypes = []
+    lib.UniLog_GetABIVersion.restype = ctypesCInt
     lib.UniLog_Init.argtypes = [ctypesCCharP, ctypesCCharP, ctypesCCharP, ctypesCInt, ctypesCInt, ctypesCSizeT]
     lib.UniLog_Init.restype = ctypesCSizeT
     lib.UniLog_Close.argtypes = [ctypesCSizeT]
@@ -508,6 +511,11 @@ def verify_runtime_contracts() -> typeList[str]:
     lib.UniLog_FlushEx.restype = ctypesCInt
     lib.UniLog_OnConfigUpdateEx.argtypes = [ctypesCSizeT, cb_ex_type]
     lib.UniLog_OnConfigUpdateEx.restype = ctypesCInt
+
+    # 0. Strict runtime ABI version handshake
+    abi_ver = int(lib.UniLog_GetABIVersion())
+    if abi_ver != 2:
+        errors.append(f"UniLog_GetABIVersion() returned {abi_ver}, expected 2")
 
     # 1. Invalid handle must return UNILOG_ERR_INVALID_HANDLE (2)
     rc_bad_set = lib.UniLog_Config_SetEx(0, b"sec", b"key", b"val")

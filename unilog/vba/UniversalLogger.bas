@@ -40,6 +40,7 @@ Option Explicit
     End Type
 
     ' 64-bit Excel
+    Private Declare PtrSafe Function UniLog_GetABIVersion Lib "libunilog.dll" () As Long
     Private Declare PtrSafe Function UniLog_Init Lib "libunilog.dll" (ByVal appName As String, ByVal configProfile As String, ByVal loggerProfile As String, ByVal logLevel As Long, ByVal useLocalNotifier As Long, ByVal configHandle As LongPtr) As LongPtr
     Private Declare PtrSafe Sub UniLog_Close Lib "libunilog.dll" (ByVal handle As LongPtr)
     Private Declare PtrSafe Sub UniLog_FreeString Lib "libunilog.dll" (ByVal ptr As LongPtr)
@@ -86,6 +87,7 @@ Option Explicit
     Private Const PM_REMOVE As Long = &H1
 
     ' Status codes matching libunilog.h
+    Private Const UNILOG_ABI_VERSION As Long = 2
     Private Const UNILOG_OK As Long = 0
     Private Const UNILOG_ERR_BUFFER_TOO_SMALL As Long = 5
 
@@ -102,6 +104,7 @@ Option Explicit
     Private Declare PtrSafe Sub lstrcpyA Lib "kernel32" (ByVal lpString1 As String, ByVal lpString2 As LongPtr)
 #Else
     ' 32-bit Excel (Note: libunilog.dll must also be 32-bit)
+    Private Declare Function UniLog_GetABIVersion Lib "libunilog.dll" () As Long
     Private Declare Function UniLog_Init Lib "libunilog.dll" (ByVal appName As String, ByVal configProfile As String, ByVal loggerProfile As String, ByVal logLevel As Long, ByVal useLocalNotifier As Long, ByVal configHandle As Long) As Long
     Private Declare Sub UniLog_Close Lib "libunilog.dll" (ByVal handle As Long)
     Private Declare Sub UniLog_FreeString Lib "libunilog.dll" (ByVal ptr As Long)
@@ -126,6 +129,7 @@ Option Explicit
     Private Declare Sub DistConf_Close Lib "libunilog.dll" (ByVal handle As Long)
     Private Declare Sub DistConf_FreeString Lib "libunilog.dll" (ByVal ptr As Long)
 
+    Private Const UNILOG_ABI_VERSION As Long = 2
     Private Const UNILOG_OK As Long = 0
     Private Const UNILOG_ERR_BUFFER_TOO_SMALL As Long = 5
 #End If

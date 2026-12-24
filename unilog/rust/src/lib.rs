@@ -41,6 +41,16 @@ impl UniLog {
         use_local_notifier: bool,
         config_handle: uintptr_t,
     ) -> Result<Self, String> {
+        // Safety: UniLog_GetABIVersion is a pure constant-returning C ABI probe.
+        let abi = unsafe { ffi::UniLog_GetABIVersion() };
+        if abi != ffi::UNILOG_ABI_VERSION {
+            return Err(format!(
+                "UniLog ABI mismatch: expected ABI v{}, loaded libunilog ABI v{}",
+                ffi::UNILOG_ABI_VERSION,
+                abi
+            ));
+        }
+
         let c_app = CString::new(app_name).map_err(|e| e.to_string())?;
         let c_conf = CString::new(config_profile).map_err(|e| e.to_string())?;
         let c_log = CString::new(logger_profile).map_err(|e| e.to_string())?;

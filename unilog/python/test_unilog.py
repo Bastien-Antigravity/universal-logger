@@ -20,8 +20,10 @@ KEY PARAMETERS:
 from os import environ as osEnviron
 from os.path import join as osPathJoin
 from tempfile import TemporaryDirectory as tempTemporaryDirectory
+from types import SimpleNamespace as typesSimpleNamespace
 from unittest import main as unitMain, TestCase as unitTestCase
 from unilog import UniLog, LogLevel
+from unilog.lib_loader import EXPECTED_UNILOG_ABI_VERSION, _verify_candidate_abi, lib as unilog_lib
 
 
 ##########################################################################
@@ -135,6 +137,30 @@ class TestUnilog(unitTestCase):
             logger.set_config("py_flush", "after_close", "fail")
         with self.assertRaises(RuntimeError):
             logger.flush()
+
+    def test_ffi_abi_version_handshake_and_mismatch_rejection(self):
+        """Verify loaded libunilog exports EXPECTED_UNILOG_ABI_VERSION and stale/mismatched binaries fail fast."""
+        self.assertIsNotNone(unilog_lib)
+        self.assertEqual(unilog_lib.UniLog_GetABIVersion(), EXPECTED_UNILOG_ABI_VERSION)
+
+        # Missing symbol (legacy binary) must fail fast
+        legacy_stub = typesSimpleNamespace()
+        with self.assertRaises(RuntimeError) as missing_ctx:
+            _verify_candidate_abi(candidate_lib=legacy_stub, source_label="/tmp/legacy.so")
+        self.assertIn("missing UniLog_GetABIVersion", str(missing_ctx.exception))
+
+        # Wrong ABI integer must fail fast
+        class _WrongABIFn:
+            argtypes = []
+            restype = None
+
+            def __call__(self):
+                return EXPECTED_UNILOG_ABI_VERSION + 99
+
+        wrong_stub = typesSimpleNamespace(UniLog_GetABIVersion=_WrongABIFn())
+        with self.assertRaises(RuntimeError) as wrong_ctx:
+            _verify_candidate_abi(candidate_lib=wrong_stub, source_label="/tmp/mismatched.so")
+        self.assertIn("ABI mismatch", str(wrong_ctx.exception))
 
 
 ##########################################################################

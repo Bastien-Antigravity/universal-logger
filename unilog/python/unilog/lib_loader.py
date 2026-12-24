@@ -21,7 +21,34 @@ from ctypes.util import find_library as ctypeUtilFindLibrary
 from os import environ as osEnviron
 from pathlib import Path as pathlibPath
 from sys import platform as sysPlatform, stderr as sysStderr
-from typing import Any as typeAny
+from typing import Any as typeAny, List as typeList
+
+# -----------------------------------------------------------------------------------------------
+
+EXPECTED_UNILOG_ABI_VERSION = 2
+LAST_LOAD_ERROR = ""
+
+# -----------------------------------------------------------------------------------------------
+
+
+def _verify_candidate_abi(*, candidate_lib: typeAny, source_label: str) -> typeAny:
+    """Verifies that the loaded libunilog shared object matches EXPECTED_UNILOG_ABI_VERSION."""
+    abi_fn = getattr(candidate_lib, "UniLog_GetABIVersion", None)
+    if abi_fn is None:
+        raise RuntimeError(
+            f"libunilog ABI mismatch at '{source_label}': missing UniLog_GetABIVersion symbol "
+            f"(stale pre-v{EXPECTED_UNILOG_ABI_VERSION} binary; rebuild via 'make build-lib')."
+        )
+    abi_fn.argtypes = []
+    abi_fn.restype = ctypesCInt
+    actual_abi = int(abi_fn())
+    if actual_abi != EXPECTED_UNILOG_ABI_VERSION:
+        raise RuntimeError(
+            f"libunilog ABI mismatch at '{source_label}': loaded ABI v{actual_abi}, "
+            f"expected ABI v{EXPECTED_UNILOG_ABI_VERSION} (rebuild via 'make build-lib')."
+        )
+    return candidate_lib
+
 
 # -----------------------------------------------------------------------------------------------
 
@@ -30,19 +57,21 @@ def _load_lib() -> typeAny:
     lib_name = "libunilog"
     exts = [".dll", ".dylib", ".so"] if sysPlatform == "win32" else ([".dylib", ".so"] if sysPlatform == "darwin" else [".so", ".dylib"])
 
-    # 0. Prioritize LIBUNILOG_PATH, LIBUNILOG_DIR, or LIBDISTCONF_PATH environment overrides
+    # 0. Prioritize LIBUNILOG_PATH, LIBUNILOG_DIR, or LIBDISTCONF_PATH environment overrides (fail fast on ABI mismatch)
     for env_key in ("LIBUNILOG_PATH", "LIBUNILOG_DIR", "LIBDISTCONF_PATH"):
         env_val = osEnviron.get(env_key, "").strip()
         if not env_val:
             continue
         env_path = pathlibPath(env_val).expanduser()
         if env_path.is_file():
-            return ctypesCDLL(str(env_path.resolve()))
+            resolved = str(env_path.resolve())
+            return _verify_candidate_abi(candidate_lib=ctypesCDLL(resolved), source_label=resolved)
         if env_path.is_dir():
             for ext in exts:
                 cand = env_path / f"{lib_name}{ext}"
                 if cand.is_file():
-                    return ctypesCDLL(str(cand.resolve()))
+                    resolved = str(cand.resolve())
+                    return _verify_candidate_abi(candidate_lib=ctypesCDLL(resolved), source_label=resolved)
 
     # Candidate directories in deterministic priority order:
     # 1. Local package directory (wheels / editable installs)
@@ -56,15 +85,24 @@ def _load_lib() -> typeAny:
         pathlibPath("/usr/local/lib"),
     ]
 
+    abi_errors: typeList[str] = []
     for cdir in candidate_dirs:
         for ext in exts:
             cand = cdir / f"{lib_name}{ext}"
             if cand.is_file():
-                return ctypesCDLL(str(cand))
+                cand_str = str(cand)
+                try:
+                    return _verify_candidate_abi(candidate_lib=ctypesCDLL(cand_str), source_label=cand_str)
+                except RuntimeError as abi_err:
+                    abi_errors.append(str(abi_err))
+
+    if abi_errors:
+        raise RuntimeError("; ".join(abi_errors))
 
     # Fallback to system path lookup using standard OS utilities
     res = ctypeUtilFindLibrary(lib_name)
-    return ctypesCDLL(res or lib_name)
+    resolved_sys = res or lib_name
+    return _verify_candidate_abi(candidate_lib=ctypesCDLL(resolved_sys), source_label=str(resolved_sys))
 
 
 # -----------------------------------------------------------------------------------------------
@@ -72,6 +110,7 @@ def _load_lib() -> typeAny:
 try:
     lib = _load_lib()
 except Exception as err:
+    LAST_LOAD_ERROR = str(err)
     sysStderr.write(f"unilog.lib_loader : failed to load libunilog ({err})\n")
     lib = None
 
@@ -82,6 +121,10 @@ CALLBACK_TYPE = ctypesCFUNCTYPE(None, ctypesCCharP)
 CALLBACK_EX_TYPE = ctypesCFUNCTYPE(None, ctypesCSizeT, ctypesCCharP)
 
 if lib:
+    # ABI Contract Verification
+    lib.UniLog_GetABIVersion.argtypes = []
+    lib.UniLog_GetABIVersion.restype = ctypesCInt
+
     # Initialization & Lifecycle
     lib.UniLog_Init.argtypes = [
         ctypesCCharP, ctypesCCharP, ctypesCCharP,

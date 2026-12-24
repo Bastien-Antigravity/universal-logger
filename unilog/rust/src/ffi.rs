@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 //-----------------------------------------------------------------------------------------------
 
 pub(crate) const UNILOG_OK: c_int = 0;
+pub(crate) const UNILOG_ABI_VERSION: c_int = 2;
 
 pub(crate) type CallbackFn = Arc<dyn Fn(String) + Send + Sync + 'static>;
 
@@ -28,6 +29,7 @@ pub(crate) type CallbackFn = Arc<dyn Fn(String) + Send + Sync + 'static>;
 #[link(name = "unilog")]
 #[allow(dead_code)]
 extern "C" {
+    pub(crate) fn UniLog_GetABIVersion() -> c_int;
     pub(crate) fn UniLog_Init(
         app_name: *const c_char,
         config_profile: *const c_char,

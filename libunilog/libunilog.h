@@ -103,6 +103,10 @@ static void set_last_error(int code, const char* err) {
 
 #include <stdlib.h>
 
+#ifndef UNILOG_ABI_VERSION
+#define UNILOG_ABI_VERSION 2
+#endif
+
 #line 1 "cgo-generated-wrapper"
 
 #line 17 "logger.go"
@@ -292,6 +296,7 @@ extern char* DistConf_ApplyFileOverride(GoUintptr handle, char* filename);
 extern GoInt DistConf_ShareConfig(GoUintptr handle, char* jsonData);
 extern void DistConf_OnLiveConfUpdate(GoUintptr handle, distconf_update_cb cb);
 extern void DistConf_OnRegistryUpdate(GoUintptr handle, distconf_update_cb cb);
+extern int UniLog_GetABIVersion(void);
 extern void UniLog_FreeString(char* ptr);
 extern GoUintptr UniLog_Init(char* appName, char* configProfile, char* loggerProfile, int logLevel, int useLocalNotifier, GoUintptr configHandle);
 extern void UniLog_Close(GoUintptr handle);
