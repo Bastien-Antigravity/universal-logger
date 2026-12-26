@@ -91,3 +91,5 @@ unilog/cpp/unilog_cpp
 .pytest_cache/
 .coverage
 htmlcov/
+unilog/python/unilog/libunilog.h
+unilog/python/VERSION.txt
