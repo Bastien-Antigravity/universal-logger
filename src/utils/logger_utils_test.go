@@ -147,3 +147,37 @@ func TestLogWithMetadata_NilLogger(t *testing.T) {
 	// Should safely return without panic
 	utils.LogWithMetadata(nil, interfaces.LevelInfo, "nil test", "f.go", "1", "fn", "mod")
 }
+
+// -----------------------------------------------------------------------------
+
+func TestParseLevelStrict_RejectsNonCanonicalAliases(t *testing.T) {
+	valid := map[string]interfaces.Level{
+		"NOTSET":   interfaces.LevelNotSet,
+		"debug":    interfaces.LevelDebug,
+		"STREAM":   interfaces.LevelStream,
+		"info":     interfaces.LevelInfo,
+		"LOGON":    interfaces.LevelLogon,
+		"LOGOUT":   interfaces.LevelLogout,
+		"TRADE":    interfaces.LevelTrade,
+		"SCHEDULE": interfaces.LevelSchedule,
+		"REPORT":   interfaces.LevelReport,
+		"WARNING":  interfaces.LevelWarning,
+		"ERROR":    interfaces.LevelError,
+		"CRITICAL": interfaces.LevelCritical,
+	}
+	for raw, want := range valid {
+		got, err := utils.ParseLevelStrict(raw)
+		if err != nil {
+			t.Fatalf("ParseLevelStrict(%q) returned unexpected error: %v", raw, err)
+		}
+		if got != want {
+			t.Errorf("ParseLevelStrict(%q) = %v, want %v", raw, got, want)
+		}
+	}
+
+	for _, invalid := range []string{"", "WARN", "FATAL", "CRIT", "TRACE", "PANIC", "UNKNOWN"} {
+		if _, err := utils.ParseLevelStrict(invalid); err == nil {
+			t.Errorf("ParseLevelStrict(%q) expected error for non-canonical level, got nil", invalid)
+		}
+	}
+}

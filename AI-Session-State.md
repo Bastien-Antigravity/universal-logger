@@ -9,28 +9,18 @@ tags:
   - '#zone/3-fleet'
 ---
 
-# AI Session State: universal-logger
+# AI Session State: `universal-logger`
 
-Mission-ID: MISSION-AUTONOMOUS-001
-Trace-ID: TRACE-AUTONOMOUS-001
-Status: Active / Ready
+Mission-ID: UNILOG-RC-HARDENING-2026-12-30
+Status: Release Candidate Hardened / Verified
 
-## Wave 4: SoC Architecture Restructuring (2026-12-06)
-- **Rust FFI Crate Modularization (`unilog/rust/src/`)**: Split 497L `lib.rs` into `ffi.rs` (raw C ABI bindings & callback trampolines), `level.rs` (`LogLevel` enum + `from_c_int`), `macros.rs` (all 11 `#[macro_export]` `unilog_*` macros), and `lib.rs` (`UniLog` RAII wrapper & unit tests) with 100% public crate API preserved.
-- **Header Parity Guard**: Added `TestLibUnilogHeaderParity` in `src/bootstrap/resilience_test.go` verifying `libunilog/libunilog.h` and `unilog/libunilog/libunilog.h` stay byte-identical for Python and C++ builds.
-
----
-
-## 2026-12-06 — Hybrid Distributed Security Phase 3 (`libunilog` Rebuild)
-- Rebuilt `libunilog/libunilog.dylib` against updated `flexible-logger`/`safe-socket` `auto-hello` transports and verified `go test -race ./...` + `validate-compliance universal-logger --strict-imports --strict-lean` (`ALL CLEAR`, 0 removed tests).
-
+## 2026-12-30 (UTC) — Release-Candidate Hardening (`ADR-009`, `FEAT-013`)
+- **Code Simplification & Hygiene**: Pruned `cmd/universal-logger`, `.dockerignore`, 4 sub-directory `standalone.yaml` symlinks, `debug_callback.py`, `test_memory_leak.py`, `unilog/rust/src/main.rs`, `unilog/cpp/main.cpp`, `InitService`, `utils.Log`, `utils.GetUnderlyingLogger`, and deprecated `UniLog_Config_Get_Safe`; added `unilog/python/pyproject.toml` and tracked `unilog/rust/Cargo.lock`; modernized 3-OS `release.yml` (`Sync-ID: 2026-12-30-UNILOG-004`).
+- **Go Core & Measured Benchmarks**: Added `BootstrapOptions.AppConfig`, fail-fast `InitE` / `InitWithOptionsE` / `NewDistributedConfigE`, `ParseLevelStrict`, 0-arg zero-boxing literal-`%` safe `logInternal`, `SetOnLevelChange`, and isolated `error_handler.ReportInternal*` diagnostics (`BenchmarkUniLog_SuppressedLevel`: `3.912 ns/op, 0 allocs/op`; `BenchmarkUniLog_ZeroArgNoMeta`: `5.751 ns/op, 0 allocs/op`).
+- **CGO Bridge & Embedded `DistConf` C ABI v1**: Exported live atomic `UniLog_GetLevelPtr` (`UNILOG_ABI_VERSION = 2`), achieved 21-symbol `DistConf` C ABI v1 parity (`DISTCONF_ABI_VERSION = 1`, `errors.c`, `DecryptForHandle`, `GetChecked`, `AcquireSession`/`ReleaseSession`, `syncUniLogEnvFromC`), and verified self-contained `libunilog/libunilog.h` (zero local includes).
+- **Polyglot SDKs, Mechanical Gates & Drop-In SoC**: Wired zero-CGO `UniLog_GetLevelPtr` and hot-path allocation reductions across Python, Rust (`src/tests.rs` split -> 0 debloat advisories), C++17, and VBA; refactored `scripts/parity-audit.py` to 0 debloat advisories across 42 symbols; added `UNILOG_ENV_OR_FALLBACK_LEAK` in `08-Squad-Agent` and Zone-2 `sandbox-testing/02-Scenarios/go/universal_logger_dropin_test.go`; authored root `ARCHITECTURE.md` & `TESTING.md`, `ADR-009`, `FEAT-013`, and normalized `FEAT-001..012`.
 
 ---
 
-## 2026-12-22 (UTC) — Python Hollow Test Elimination (Mission: `ECOSYSTEM-STABILIZATION-2026-12-22`)
-- **Summary**: Added deterministic assertions to `unilog/python/test_unilog.py` (`test_basic_logging`, `test_metadata`) and `unilog/python/test_async_logging.py` (`test_async_caller_metadata`) (`7 passed`, eliminating `HOLLOW_TEST` advisories).
-
----
-
-## 2026-12-24 (UTC) — FFI ABI v2 Handshake (`UniLog_GetABIVersion`) & Coordinated Dependabot (Mission: `SQUAD-DOCKER-CI-HARDENING-2026-12-24`)
-- **Summary**: Exported `UniLog_GetABIVersion` (`UNILOG_ABI_VERSION = 2`) in `src/cgo_bridge/initialize.go` and regenerated `libunilog/libunilog.h`; wired fail-fast ABI verification across Python (`unilog/python/unilog/lib_loader.py` + `test_unilog.py`), Rust (`unilog/rust/src/ffi.rs` + `lib.rs`), C++ (`unilog/cpp/UniversalLogger.hpp`), and VBA (`unilog/vba/UniversalLogger.bas`); verified all 39 symbols across 6 FFI contracts via `scripts/parity-audit.py`; and aligned `.github/dependabot.yml` with coordinated fleet `gomod` policy.
+## 2026-12-24 (UTC) — FFI ABI v2 Handshake (`UniLog_GetABIVersion`) & Coordinated Dependabot
+- Exported `UniLog_GetABIVersion` (`UNILOG_ABI_VERSION = 2`) in `src/cgo_bridge/initialize.go`; wired fail-fast ABI verification across Python, Rust, C++, and VBA; aligned `.github/dependabot.yml` with coordinated fleet `gomod` policy.

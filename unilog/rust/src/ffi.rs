@@ -1,6 +1,9 @@
 //! ESSENTIAL PROCESS:
-//! Declares raw C ABI FFI bindings to libunilog (UniLog_* and DistConf_*) and manages
-//! per-session handle-keyed Rust callback registries with panic containment across FFI.
+//! Declares raw C ABI FFI bindings to libunilog (UniLog_* C ABI v2 and full
+//! embedded DistConf_* C ABI v1) and manages per-session handle-keyed Rust
+//! callback registries with panic containment across FFI.
+//! Boundary Failure Policy: Catch unwinding Rust panics inside extern "C" callbacks
+//! so panics never cross the C ABI boundary.
 //!
 //! DATA FLOW:
 //! 1. Receives handle-tagged C pointers across the FFI boundary from Go c-shared libunilog.
@@ -21,6 +24,8 @@ use std::sync::{Arc, Mutex};
 
 pub(crate) const UNILOG_OK: c_int = 0;
 pub(crate) const UNILOG_ABI_VERSION: c_int = 2;
+#[allow(dead_code)]
+pub(crate) const DISTCONF_ABI_VERSION: c_int = 1;
 
 pub(crate) type CallbackFn = Arc<dyn Fn(String) + Send + Sync + 'static>;
 
@@ -90,6 +95,7 @@ extern "C" {
         function: *const c_char,
         module: *const c_char,
     );
+    pub(crate) fn UniLog_GetLevelPtr(handle: uintptr_t) -> *const c_int;
     pub(crate) fn UniLog_SetLevel(handle: uintptr_t, level: i64);
     pub(crate) fn UniLog_GetLevel(handle: uintptr_t) -> i64;
     pub(crate) fn UniLog_AddMetadata(
@@ -101,9 +107,11 @@ extern "C" {
     pub(crate) fn UniLog_Flush(handle: uintptr_t);
     pub(crate) fn UniLog_FlushEx(handle: uintptr_t) -> c_int;
 
-    // DISTCONF COMPATIBILITY LAYER
+    // EMBEDDED DISTCONF C ABI v1 COMPATIBILITY LAYER
+    pub(crate) fn DistConf_GetABIVersion() -> c_int;
     pub(crate) fn DistConf_FreeString(ptr: *mut c_char);
     pub(crate) fn DistConf_New(profile: *const c_char) -> uintptr_t;
+    pub(crate) fn DistConf_Close(handle: uintptr_t);
     pub(crate) fn DistConf_Get(
         handle: uintptr_t,
         section: *const c_char,
@@ -115,8 +123,39 @@ extern "C" {
         key: *const c_char,
         value: *const c_char,
     ) -> i64;
+    pub(crate) fn DistConf_Sync(handle: uintptr_t) -> i64;
+    pub(crate) fn DistConf_GetAddress(handle: uintptr_t, capability: *const c_char) -> *mut c_char;
+    pub(crate) fn DistConf_GetGRPCAddress(
+        handle: uintptr_t,
+        capability: *const c_char,
+    ) -> *mut c_char;
+    pub(crate) fn DistConf_GetRESTAddress(
+        handle: uintptr_t,
+        capability: *const c_char,
+    ) -> *mut c_char;
+    pub(crate) fn DistConf_GetCapability(
+        handle: uintptr_t,
+        capability: *const c_char,
+    ) -> *mut c_char;
     pub(crate) fn DistConf_GetFullConfig(handle: uintptr_t) -> *mut c_char;
-    pub(crate) fn DistConf_Close(handle: uintptr_t);
+    pub(crate) fn DistConf_GetLastError() -> *mut c_char;
+    pub(crate) fn DistConf_GetLastErrorCode() -> i64;
+    pub(crate) fn DistConf_Decrypt(handle: uintptr_t, ciphertext: *const c_char) -> *mut c_char;
+    pub(crate) fn DistConf_IsValid(handle: uintptr_t) -> i64;
+    pub(crate) fn DistConf_ApplyFileOverride(
+        handle: uintptr_t,
+        filename: *const c_char,
+    ) -> *mut c_char;
+    pub(crate) fn DistConf_ValidateMandatoryServices(handle: uintptr_t) -> i64;
+    pub(crate) fn DistConf_ShareConfig(handle: uintptr_t, json_data: *const c_char) -> i64;
+    pub(crate) fn DistConf_OnLiveConfUpdate(
+        handle: uintptr_t,
+        cb: Option<extern "C" fn(uintptr_t, *const c_char)>,
+    );
+    pub(crate) fn DistConf_OnRegistryUpdate(
+        handle: uintptr_t,
+        cb: Option<extern "C" fn(uintptr_t, *const c_char)>,
+    );
 }
 
 //-----------------------------------------------------------------------------------------------

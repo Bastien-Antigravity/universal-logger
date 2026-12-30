@@ -1,46 +1,34 @@
 package main
 
 // =============================================================================
-// ESSENTIAL PROCESS: CGO export functions for polyglot logging, caller stack injection, metadata mutation, level controls, and observable flushing. Failure policy: Reject closed/invalid handles via lock-free session guard; log and return UNILOG_ERR_* on flush failures.
+// ESSENTIAL PROCESS:
+// CGO export functions for polyglot logging, caller stack injection, metadata
+// mutation, atomic level pointer exposure (UniLog_GetLevelPtr), level controls,
+// and observable flushing. Boundary Failure Policy: Reject closed/invalid handles
+// via lock-free session guard; emit isolated error_handler diagnostics on invalid
+// level, malformed metadata JSON, or flush failures (zero recursive self-logging).
 //
 // DATA FLOW:
 //   1. Acquires active FacadeSession via lock-free atomic guard.
 //   2. Short-circuits suppressed log severities before C-to-Go string conversion.
-//   3. Dispatches events through utils.LogWithMetadata and exposes explicit flush status.
+//   3. Exposes live atomic C-heap level pointer (UniLog_GetLevelPtr) for ~1ns client gating.
+//   4. Dispatches events through utils.LogWithMetadata and exposes explicit flush status.
 //
 // KEY PARAMETERS:
-//   - UniLog_LogWithMetadata: Central logging bridge across the C ABI.
-//   - UniLog_SetLevel / UniLog_GetLevel: Runtime log level controls.
+//   - UniLog_LogWithMetadata: Central logging bridge across C ABI v2.
+//   - UniLog_GetLevelPtr / UniLog_SetLevel / UniLog_GetLevel: Runtime log level controls.
 //   - UniLog_Flush / UniLog_FlushEx: Drains buffered sink entries with observable error status.
 // =============================================================================
 
-/*
-#ifndef UNILOG_CGO_TYPES_H
-#define UNILOG_CGO_TYPES_H
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
-
-#define UNILOG_OK                   0
-#define UNILOG_ERR_GENERIC          1
-#define UNILOG_ERR_INVALID_HANDLE   2
-#define UNILOG_ERR_KEY_NOT_FOUND    3
-#define UNILOG_ERR_VALIDATION       4
-#define UNILOG_ERR_BUFFER_TOO_SMALL 5
-#define UNILOG_ERR_CLOSED           6
-#define UNILOG_ERR_INVALID_INPUT    7
-
-typedef void (*config_update_cb)(const char* json_data);
-typedef void (*UniLogConfigCallbackEx)(uintptr_t handle, const char* json_data);
-#endif
-*/
 import "C"
 
 import (
 	"encoding/json"
+	"fmt"
 
 	"github.com/Bastien-Antigravity/universal-logger/src/utils"
 
+	error_handler "github.com/Bastien-Antigravity/flexible-logger/src/error_handler"
 	logger_models "github.com/Bastien-Antigravity/flexible-logger/src/models"
 )
 
@@ -72,6 +60,19 @@ func UniLog_LogWithMetadata(handle uintptr, level int, msg, file, line, function
 
 // -----------------------------------------------------------------------------
 
+//export UniLog_GetLevelPtr
+func UniLog_GetLevelPtr(handle uintptr) *C.int {
+	session, ok := acquireSession(handle)
+	if !ok {
+		return nil
+	}
+	defer session.release()
+
+	return session.levelSlot
+}
+
+// -----------------------------------------------------------------------------
+
 //export UniLog_SetLevel
 func UniLog_SetLevel(handle uintptr, level int) {
 	session, ok := acquireSession(handle)
@@ -80,9 +81,15 @@ func UniLog_SetLevel(handle uintptr, level int) {
 	}
 	defer session.release()
 
-	if session.Logger != nil {
-		session.Logger.SetLevel(logger_models.Level(level))
+	if level < int(logger_models.LevelDebug) || level > int(logger_models.LevelCritical) {
+		error_handler.ReportInternalWarning("UniLog.CGO", "UniLog_SetLevel", fmt.Sprintf("ignoring out-of-range log level %d", level))
+		return
 	}
+	lvl := logger_models.Level(level)
+	if session.Logger != nil {
+		session.Logger.SetLevel(lvl)
+	}
+	session.storeLevel(lvl)
 }
 
 // -----------------------------------------------------------------------------
@@ -131,7 +138,7 @@ func UniLog_SetMetadata(handle uintptr, jsonMetadata *C.char) {
 	}
 	var metadata map[string]string
 	if err := json.Unmarshal([]byte(C.GoString(jsonMetadata)), &metadata); err != nil {
-		session.Logger.Warning("UniLog_SetMetadata ignored malformed JSON payload: %v", err)
+		error_handler.ReportInternalWarning("UniLog.CGO", "UniLog_SetMetadata", fmt.Sprintf("ignored malformed JSON payload: %v", err))
 		return
 	}
 	session.Logger.SetMetadata(metadata)
@@ -143,20 +150,20 @@ func UniLog_SetMetadata(handle uintptr, jsonMetadata *C.char) {
 func UniLog_FlushEx(handle uintptr) C.int {
 	session, ok := acquireSession(handle)
 	if !ok {
-		return C.UNILOG_ERR_INVALID_HANDLE
+		return C.int(unilogErrInvalidHandle)
 	}
 	defer session.release()
 
 	if session.Logger == nil {
-		return C.UNILOG_ERR_GENERIC
+		return C.int(unilogErrGeneric)
 	}
 	if fl, ok := session.Logger.(interface{ Flush() error }); ok {
 		if err := fl.Flush(); err != nil {
-			session.Logger.Error("UniLog_FlushEx failed: %v", err)
-			return C.UNILOG_ERR_GENERIC
+			error_handler.ReportInternalError("UniLog.CGO", "UniLog_FlushEx", err, "")
+			return C.int(unilogErrGeneric)
 		}
 	}
-	return C.UNILOG_OK
+	return C.int(unilogOK)
 }
 
 // -----------------------------------------------------------------------------

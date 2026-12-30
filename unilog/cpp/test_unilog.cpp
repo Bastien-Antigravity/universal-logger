@@ -1,11 +1,12 @@
 // =============================================================================
 // ESSENTIAL PROCESS:
-// Unit test runner verifying C++ UniLog instantiation, move semantics, caller-owned
-// config roundtrips, explicit error/flush status, handle-aware callbacks, metadata,
-// and logging macros.
+// Unit test runner verifying C++17 UniLog instantiation, fail-fast empty
+// app_name rejection, move semantics, zero-CGO live level_ptr gating,
+// caller-owned config roundtrips, explicit error/flush status, handle-aware
+// callbacks, metadata, zero-alloc macros, and embedded DistConf C ABI v1.
 //
 // DATA FLOW:
-// 1. Input: Programmatic test cases exercising UniLog methods.
+// 1. Input: Programmatic test cases exercising UniLog and DistConf_* C ABI exports.
 // 2. Logic: Executes methods and asserts expected states via assert().
 // 3. Output: Pass/fail exit code and console execution diagnostics.
 //
@@ -20,6 +21,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -35,7 +37,7 @@ static void on_config_update_ex_cb(uintptr_t handle, const char* json_data) {
 }
 
 int main() {
-    std::cout << ">>> Running C++ Unit Tests..." << std::endl;
+    std::cout << ">>> Running C++17 Unit Tests..." << std::endl;
 
     std::string cfg_path = "/tmp/unilog_cpp_test_standalone_" + std::to_string(getpid()) + ".yaml";
     {
@@ -46,18 +48,36 @@ int main() {
     setenv("LOG_DIR", "/tmp/unilog_cpp_test_logs", 1);
 
     try {
+        // 0. Test Fail-Fast on Empty app_name
+        bool threw_empty = false;
+        try {
+            UniLog bad_logger("", "standalone", "devel", UniLog::INFO, false, 0);
+        } catch (const std::invalid_argument&) {
+            threw_empty = true;
+        }
+        assert(threw_empty == true);
+        std::cout << "  - Fail-fast empty app_name check passed" << std::endl;
+
         // 1. Test Instantiation & Move Semantics
         UniLog initial_logger("cpp-test-suite", "standalone", "devel", UniLog::DEBUG, false, 0);
         UniLog logger(std::move(initial_logger));
         assert(logger.handle() != 0);
         std::cout << "  - Instantiation & move semantics passed" << std::endl;
 
-        // 2. Test Get/Set Log Level
+        // 2. Test Get/Set Log Level & Zero-CGO Atomic level_ptr Live Sync
         assert(logger.get_level() == UniLog::DEBUG);
+        assert(logger.should_log(UniLog::DEBUG) == true);
         logger.set_level(UniLog::WARNING);
         assert(logger.get_level() == UniLog::WARNING);
+        assert(logger.should_log(UniLog::INFO) == false);
+        assert(logger.should_log(UniLog::WARNING) == true);
+
+        assert(logger.set_config("logger", "level", "ERROR") == true);
+        assert(logger.should_log(UniLog::WARNING) == false);
+        assert(logger.should_log(UniLog::ERROR) == true);
         logger.set_level(UniLog::DEBUG);
-        std::cout << "  - Level Get/Set passed" << std::endl;
+        assert(logger.should_log(UniLog::DEBUG) == true);
+        std::cout << "  - Level Get/Set & live atomic level_ptr sync passed" << std::endl;
 
         // 3. Test Config Get/Set, try_get_config (small & >64B resize), and UniLog_FreeString
         assert(logger.set_config("test_section", "test_key", "value_123") == true);
@@ -97,8 +117,10 @@ int main() {
         logger.log_with_metadata(UniLog::INFO, "Explicit caller from C++ test", "test_unilog.cpp", "42", "main", "cpp_tests");
         std::cout << "  - Direct log_with_metadata passed" << std::endl;
 
-        // 7. Test Macros, Logging & Explicit Flush
-        UNILOG_INFO(logger, "C++ Info message from automated test");
+        // 7. Test Zero-Alloc Macros (both const char* and std::string) & Explicit Flush
+        std::string dynamic_msg = "C++ std::string message from automated test";
+        UNILOG_INFO(logger, "C++ Info literal from automated test");
+        UNILOG_INFO(logger, dynamic_msg);
         UNILOG_DEBUG(logger, "C++ Debug message from automated test");
         UNILOG_STREAM(logger, "C++ Stream message from automated test");
         UNILOG_LOGON(logger, "C++ Logon message from automated test");
@@ -110,12 +132,21 @@ int main() {
         UNILOG_ERROR(logger, "C++ Error message from automated test");
         UNILOG_CRITICAL(logger, "C++ Critical message from automated test");
         assert(logger.flush() == true);
-        std::cout << "  - Logging macros & flush passed" << std::endl;
+        std::cout << "  - Zero-alloc logging macros & flush passed" << std::endl;
 
-        std::cout << ">>> ✅ ALL C++ UNIT TESTS PASSED SUCCESSFULLY!" << std::endl;
+        // 8. Test Embedded DistConf C ABI v1 Handshake
+        assert(DistConf_GetABIVersion() == DISTCONF_ABI_VERSION);
+        GoUintptr dc_h = DistConf_New(const_cast<char*>("standalone"));
+        assert(dc_h != 0);
+        assert(DistConf_IsValid(dc_h) == 1);
+        DistConf_Close(dc_h);
+        assert(DistConf_IsValid(dc_h) == 0);
+        std::cout << "  - Embedded DistConf C ABI v1 parity passed" << std::endl;
+
+        std::cout << ">>> ALL C++ UNIT TESTS PASSED SUCCESSFULLY!" << std::endl;
     } catch (const std::exception& e) {
         std::remove(cfg_path.c_str());
-        std::cerr << ">>> ❌ C++ UNIT TEST FAILED: " << e.what() << std::endl;
+        std::cerr << ">>> C++ UNIT TEST FAILED: " << e.what() << std::endl;
         return 1;
     }
 

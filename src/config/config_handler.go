@@ -1,7 +1,7 @@
 package config
 
 // =============================================================================
-// ESSENTIAL PROCESS: Configuration wrapper providing multiplexed live-update subscriptions and clean teardown around distributed-config.
+// ESSENTIAL PROCESS: Configuration wrapper providing fail-fast initialization, multiplexed live-update subscriptions, and clean teardown around distributed-config. Failure policy: Fail-Fast on cold-path configuration load errors via NewDistributedConfigE; log CRITICAL via isolated error_handler in legacy NewDistributedConfig.
 //
 // DATA FLOW:
 //   1. Wraps distributed-config Config pointer to decouple logger consumers.
@@ -10,14 +10,17 @@ package config
 //
 // KEY PARAMETERS:
 //   - DistConfig: Configuration engine wrapper struct.
+//   - NewDistributedConfigE: Fail-fast configuration constructor returning explicit errors.
 //   - SubscribeConfigUpdate: Registers a live config listener and returns an idempotent unsubscribe handle.
 // =============================================================================
 
 import (
+	"errors"
 	"sync"
 	"sync/atomic"
 
 	distributed_config "github.com/Bastien-Antigravity/distributed-config"
+	error_handler "github.com/Bastien-Antigravity/flexible-logger/src/error_handler"
 )
 
 // -----------------------------------------------------------------------------
@@ -62,12 +65,31 @@ type DistConfig struct {
 
 // -----------------------------------------------------------------------------
 
-// NewDistributedConfig initializes a new configuration service.
-func NewDistributedConfig(profile string) *DistConfig {
-	cfg := distributed_config.New(profile)
+// NewDistributedConfigE initializes a new configuration service and fails fast on startup errors.
+func NewDistributedConfigE(profile string) (*DistConfig, error) {
+	cfg, err := distributed_config.NewE(profile)
+	if err != nil {
+		return nil, err
+	}
+	if cfg == nil {
+		return nil, errors.New("distconfig: distributed_config.NewE returned nil config")
+	}
 	return &DistConfig{
 		Config: cfg,
+	}, nil
+}
+
+// -----------------------------------------------------------------------------
+
+// NewDistributedConfig initializes a new configuration service.
+// Emits a canonical CRITICAL diagnostic via isolated error_handler and returns nil on error.
+func NewDistributedConfig(profile string) *DistConfig {
+	cfg, err := NewDistributedConfigE(profile)
+	if err != nil {
+		error_handler.ReportInternalCritical("DistConfig", "NewDistributedConfig", err, profile)
+		return nil
 	}
+	return cfg
 }
 
 // -----------------------------------------------------------------------------
@@ -76,13 +98,19 @@ func NewDistributedConfig(profile string) *DistConfig {
 // Note: This specifically updates the in-memory configuration (LiveConfig).
 // Subsystems monitoring updates via OnConfigUpdate will be notified.
 func (s *DistConfig) SetConfig(section, key, value string) error {
+	if s == nil || s.Config == nil {
+		return errors.New("distconfig: nil configuration instance")
+	}
 	return s.Config.SetSingle(section, key, value)
 }
 
 // -----------------------------------------------------------------------------
 
-// Get returns a configuration value for a given section and key.
+// GetConfig returns a configuration value for a given section and key.
 func (s *DistConfig) GetConfig(section, key string) string {
+	if s == nil || s.Config == nil {
+		return ""
+	}
 	return s.Config.Get(section, key)
 }
 

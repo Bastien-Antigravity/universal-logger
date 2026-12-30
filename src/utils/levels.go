@@ -1,19 +1,21 @@
 package utils
 
 // =============================================================================
-// ESSENTIAL PROCESS: Log level parsing and string conversion utilities for polyglot interoperability.
+// ESSENTIAL PROCESS: Log level parsing and string conversion utilities for polyglot interoperability. Failure policy: ParseLevelStrict fails fast on unknown or non-canonical level aliases.
 //
 // DATA FLOW:
-//   1. Ingests string or integer severity representations.
-//   2. Maps to standardized Level enumeration constants.
+//   1. Ingests string severity representations.
+//   2. Maps strictly or permissively to canonical Level enumeration constants.
 //
 // KEY PARAMETERS:
-//   - ParseLevel: Converts text level representation to Level enum.
+//   - ParseLevelStrict: Strict canonical level parser returning an explicit error for invalid labels.
+//   - GetLogLevel: Permissive parser retained for backward-compatible callers.
 // =============================================================================
 
 import (
-	logger_models "github.com/Bastien-Antigravity/flexible-logger/src/models"
 	"github.com/Bastien-Antigravity/universal-logger/src/interfaces"
+
+	logger_models "github.com/Bastien-Antigravity/flexible-logger/src/models"
 )
 
 // -----------------------------------------------------------------------------
@@ -38,6 +40,13 @@ const (
 	LevelError    = interfaces.LevelError
 	LevelCritical = interfaces.LevelCritical
 )
+
+// -----------------------------------------------------------------------------
+
+// ParseLevelStrict parses a canonical 12-level string token and fails fast on unknown aliases.
+func ParseLevelStrict(logLevel string) (Level, error) {
+	return logger_models.ParseLevelStrict(logLevel)
+}
 
 // -----------------------------------------------------------------------------
 

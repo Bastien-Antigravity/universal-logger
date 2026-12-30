@@ -21,7 +21,7 @@ extern const char *_GoStringPtr(_GoString_ s);
 /* Start of preamble from import "C" comments.  */
 
 
-#line 17 "config.go"
+#line 22 "config.go"
 
 #ifndef UNILOG_CGO_TYPES_H
 #define UNILOG_CGO_TYPES_H
@@ -40,35 +40,38 @@ extern const char *_GoStringPtr(_GoString_ s);
 
 typedef void (*config_update_cb)(const char* json_data);
 typedef void (*UniLogConfigCallbackEx)(uintptr_t handle, const char* json_data);
-#endif
 
-static char vba_buffer[4096];
-
-static inline char* get_vba_buffer(void) {
-    return vba_buffer;
+static inline void call_config_update_cb(config_update_cb cb, const char* json_data) {
+    if (cb) {
+        cb(json_data);
+    }
 }
+
+static inline void call_config_update_cb_ex(UniLogConfigCallbackEx cb, uintptr_t handle, const char* json_data) {
+    if (cb) {
+        cb(handle, json_data);
+    }
+}
+#endif
 
 #line 1 "cgo-generated-wrapper"
 
-#line 13 "distconf_bridge.go"
+#line 22 "distconf_bridge.go"
 
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
 
-// Define the callback type for C
-typedef void (*distconf_update_cb)(uintptr_t handle, const char* json_data);
+#ifndef DISTCONF_ABI_VERSION
+#define DISTCONF_ABI_VERSION 1
+#endif
 
-// Helper to safely execute a C callback from Go
-static void call_distconf_update_cb(distconf_update_cb cb, uintptr_t handle, const char* json_data) {
-    if (cb != NULL) {
-        cb(handle, json_data);
-    }
-}
+#ifndef UNILOG_DISTCONF_HELPERS_H
+#define UNILOG_DISTCONF_HELPERS_H
 
-// Standardized Error Codes
-#define DISTCONF_SUCCESS                0
-#define DISTCONF_ERR_GENERIC            1
+// Standardized Error Codes (C ABI v1 parity with libdistconf)
+#define DISTCONF_SUCCESS                 0
+#define DISTCONF_ERR_GENERIC             1
 #define DISTCONF_ERR_INVALID_HANDLE      2
 #define DISTCONF_ERR_KEY_NOT_FOUND       3
 #define DISTCONF_ERR_VALIDATION_FAILED   4
@@ -76,32 +79,31 @@ static void call_distconf_update_cb(distconf_update_cb cb, uintptr_t handle, con
 #define DISTCONF_ERR_DECRYPTION_FAILED   6
 #define DISTCONF_ERR_INVALID_INPUT       7
 
-static char last_error_buf[1024] = {0};
-static int last_error_code = 0;
-
-static inline char* get_last_error(void) {
-    return last_error_buf;
+#ifdef __cplusplus
+extern "C" {
+#endif
+void unilog_distconf_set_last_error(int code, const char* err);
+const char* unilog_distconf_get_last_error(void);
+int unilog_distconf_get_last_error_code(void);
+#ifdef __cplusplus
 }
+#endif
 
-static inline int get_last_error_code(void) {
-    return last_error_code;
-}
+typedef void (*distconf_update_cb)(uintptr_t handle, const char* json_data);
 
-static void set_last_error(int code, const char* err) {
-    last_error_code = code;
-    if (err == NULL) {
-        last_error_buf[0] = '\0';
-    } else {
-        strncpy(last_error_buf, err, sizeof(last_error_buf) - 1);
-        last_error_buf[sizeof(last_error_buf) - 1] = '\0';
+static inline void call_distconf_update_cb(distconf_update_cb cb, uintptr_t handle, const char* json_data) {
+    if (cb != NULL) {
+        cb(handle, json_data);
     }
 }
+#endif
 
 #line 1 "cgo-generated-wrapper"
 
-#line 17 "initialize.go"
+#line 23 "initialize.go"
 
 #include <stdlib.h>
+#include <stdint.h>
 
 #ifndef UNILOG_ABI_VERSION
 #define UNILOG_ABI_VERSION 2
@@ -109,64 +111,26 @@ static void set_last_error(int code, const char* err) {
 
 #line 1 "cgo-generated-wrapper"
 
-#line 17 "logger.go"
 
-#ifndef UNILOG_CGO_TYPES_H
-#define UNILOG_CGO_TYPES_H
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
-
-#define UNILOG_OK                   0
-#define UNILOG_ERR_GENERIC          1
-#define UNILOG_ERR_INVALID_HANDLE   2
-#define UNILOG_ERR_KEY_NOT_FOUND    3
-#define UNILOG_ERR_VALIDATION       4
-#define UNILOG_ERR_BUFFER_TOO_SMALL 5
-#define UNILOG_ERR_CLOSED           6
-#define UNILOG_ERR_INVALID_INPUT    7
-
-typedef void (*config_update_cb)(const char* json_data);
-typedef void (*UniLogConfigCallbackEx)(uintptr_t handle, const char* json_data);
-#endif
-
-#line 1 "cgo-generated-wrapper"
-
-#line 16 "notif_callback.go"
-
-#ifndef UNILOG_CGO_TYPES_H
-#define UNILOG_CGO_TYPES_H
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
-
-#define UNILOG_OK                   0
-#define UNILOG_ERR_GENERIC          1
-#define UNILOG_ERR_INVALID_HANDLE   2
-#define UNILOG_ERR_KEY_NOT_FOUND    3
-#define UNILOG_ERR_VALIDATION       4
-#define UNILOG_ERR_BUFFER_TOO_SMALL 5
-#define UNILOG_ERR_CLOSED           6
-#define UNILOG_ERR_INVALID_INPUT    7
-
-typedef void (*config_update_cb)(const char* json_data);
-typedef void (*UniLogConfigCallbackEx)(uintptr_t handle, const char* json_data);
-#endif
+#line 20 "notif_callback.go"
 
 #ifndef UNILOG_NOTIF_TYPES_H
 #define UNILOG_NOTIF_TYPES_H
+#include <stdint.h>
+#include <stdlib.h>
+
 // Typedefs for the C notification callbacks
 typedef void (*UniLogNotifCallback)(const char* json_msg);
 typedef void (*UniLogNotifCallbackEx)(uintptr_t handle, const char* json_msg);
 
 // Helpers to safely execute C notification callbacks from Go
-static void call_notif_callback(UniLogNotifCallback cb, const char* json_msg) {
+static inline void call_notif_callback(UniLogNotifCallback cb, const char* json_msg) {
     if (cb != NULL) {
         cb(json_msg);
     }
 }
 
-static void call_notif_callback_ex(UniLogNotifCallbackEx cb, uintptr_t handle, const char* json_msg) {
+static inline void call_notif_callback_ex(UniLogNotifCallbackEx cb, uintptr_t handle, const char* json_msg) {
     if (cb != NULL) {
         cb(handle, json_msg);
     }
@@ -175,41 +139,6 @@ static void call_notif_callback_ex(UniLogNotifCallbackEx cb, uintptr_t handle, c
 
 #line 1 "cgo-generated-wrapper"
 
-#line 17 "vba_message_pump_stub.go"
-
-#ifndef UNILOG_CGO_TYPES_H
-#define UNILOG_CGO_TYPES_H
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
-
-#define UNILOG_OK                   0
-#define UNILOG_ERR_GENERIC          1
-#define UNILOG_ERR_INVALID_HANDLE   2
-#define UNILOG_ERR_KEY_NOT_FOUND    3
-#define UNILOG_ERR_VALIDATION       4
-#define UNILOG_ERR_BUFFER_TOO_SMALL 5
-#define UNILOG_ERR_CLOSED           6
-#define UNILOG_ERR_INVALID_INPUT    7
-
-typedef void (*config_update_cb)(const char* json_data);
-typedef void (*UniLogConfigCallbackEx)(uintptr_t handle, const char* json_data);
-#endif
-
-// C helpers to call configuration update callbacks
-static void call_config_update_cb(config_update_cb cb, const char* json_data) {
-    if (cb) {
-        cb(json_data);
-    }
-}
-
-static void call_config_update_cb_ex(UniLogConfigCallbackEx cb, uintptr_t handle, const char* json_data) {
-    if (cb) {
-        cb(handle, json_data);
-    }
-}
-
-#line 1 "cgo-generated-wrapper"
 
 
 /* End of preamble from import "C" comments.  */
@@ -271,13 +200,13 @@ typedef struct { void *data; GoInt len; GoInt cap; } GoSlice;
 extern "C" {
 #endif
 
-extern char* UniLog_Config_Get_Safe(GoUintptr handle, char* section, char* key);
 extern int UniLog_Config_GetInto(GoUintptr handle, char* section, char* key, char* outBuf, size_t capacity, size_t* required);
 extern char* UniLog_Config_Get(GoUintptr handle, char* section, char* key);
 extern int UniLog_Config_SetEx(GoUintptr handle, char* section, char* key, char* value);
 extern void UniLog_Config_Set(GoUintptr handle, char* section, char* key, char* value);
 extern int UniLog_OnConfigUpdateEx(GoUintptr handle, UniLogConfigCallbackEx cb);
 extern void UniLog_OnConfigUpdate(GoUintptr handle, config_update_cb cb);
+extern int DistConf_GetABIVersion(void);
 extern void DistConf_FreeString(char* ptr);
 extern GoUintptr DistConf_New(char* profile);
 extern void DistConf_Close(GoUintptr handle);
@@ -292,7 +221,9 @@ extern char* DistConf_GetFullConfig(GoUintptr handle);
 extern char* DistConf_GetLastError(void);
 extern GoInt DistConf_GetLastErrorCode(void);
 extern char* DistConf_Decrypt(GoUintptr handle, char* ciphertext);
+extern GoInt DistConf_IsValid(GoUintptr handle);
 extern char* DistConf_ApplyFileOverride(GoUintptr handle, char* filename);
+extern GoInt DistConf_ValidateMandatoryServices(GoUintptr handle);
 extern GoInt DistConf_ShareConfig(GoUintptr handle, char* jsonData);
 extern void DistConf_OnLiveConfUpdate(GoUintptr handle, distconf_update_cb cb);
 extern void DistConf_OnRegistryUpdate(GoUintptr handle, distconf_update_cb cb);
@@ -301,6 +232,7 @@ extern void UniLog_FreeString(char* ptr);
 extern GoUintptr UniLog_Init(char* appName, char* configProfile, char* loggerProfile, int logLevel, int useLocalNotifier, GoUintptr configHandle);
 extern void UniLog_Close(GoUintptr handle);
 extern void UniLog_LogWithMetadata(GoUintptr handle, GoInt level, char* msg, char* file, char* line, char* function, char* module);
+extern int* UniLog_GetLevelPtr(GoUintptr handle);
 extern void UniLog_SetLevel(GoUintptr handle, GoInt level);
 extern GoInt UniLog_GetLevel(GoUintptr handle);
 extern void UniLog_AddMetadata(GoUintptr handle, char* key, char* value);

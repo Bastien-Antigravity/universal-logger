@@ -10,47 +10,23 @@ tags:
 - '#ai/ignore'
 ---
 
-# General Miscellaneous: universal-logger
+# General Miscellaneous: `universal-logger`
 
-This document contains fallback mechanics, diagnostic logging routines, and frequently asked questions for the `universal-logger`.
+## Internal Diagnostics & Anti-Recursion Routing
+Internal failures inside `src/bootstrap`, `src/config`, and `src/cgo_bridge` (invalid `UniLog_Init` inputs, non-canonical live `logger.level` updates, malformed `UniLog_SetMetadata` JSON, `UniLog_Config_SetEx` / `UniLog_FlushEx` failures, or saturated callback queues) **never** call back into `session.Logger.*`. Instead, they route through `flexible-logger/src/error_handler`:
+- `ReportInternalWarning` (level `9`): Recoverable anomalies (invalid live level alias, queue drop-oldest, malformed metadata JSON).
+- `ReportInternalError` (level `10`): Failed FFI write/flush operations where the session remains alive.
+- `ReportInternalCritical` (level `11`): Fatal startup initialization errors (`UniLog_Init`, `NewDistributedConfig`, `Init`).
 
----
+All internal diagnostics serialize directly to `os.Stderr` in the canonical 8-column UTC format with cached Hostname/PID/ProcessName.
 
-## 🚨 Internal Diagnostics & Fallback Routines
+## Frequently Asked Questions (FAQ)
 
-When writing a dynamic logging facade that spans multiple language wrappers, preventing recursive error loops is critical. For instance, if an FFI bridge logging call encounters a networking error, trying to log that network failure using the same bridge would trigger infinite recursion, leading to thread exhaustion or stack overflows.
+### How do VBA and C++ callers read config values safely without C-heap leaks?
+Use `UniLog_Config_GetInto(handle, section, key, outBuf, capacity, &required)`. If the caller's buffer is too small, Go returns `UNILOG_ERR_BUFFER_TOO_SMALL (5)` and writes the exact required byte length into `required` for a single resize retry. The deprecated static-buffer `UniLog_Config_Get_Safe` export has been permanently removed.
 
-### 1. Fallback Path
-*   **Mechanism**: If a dynamic CGO boundary call encounters a severe internal system failure (such as mutex blockages, bad profile mapping, or shared library load errors), the system automatically redirects the diagnostic alert away from standard network/file sinks.
-*   **Destination**: Written directly to **`os.Stderr`** (Standard Error).
-*   **Format**: Prefixed with `[FFI-BRIDGE-INTERNAL-ERROR]` as unformatted raw string output, guaranteeing delivery without utilizing additional dynamic heap space.
+### Why are `UniLog_Config_Get` and `DistConf_Get` mapped to `c_void_p` in Python while `DistConf_GetLastError` uses `c_char_p`?
+`UniLog_Config_Get` and `DistConf_Get` return heap-allocated `C.CString` buffers owned by the caller — mapping them to `c_void_p` preserves the raw address so Python can decode via `ctypes.string_at(ptr)` and free via `UniLog_FreeString(ptr)` / `DistConf_FreeString(ptr)`. By contrast, `DistConf_GetLastError` returns a pointer to C11 `_Thread_local` static storage (`src/cgo_bridge/errors.c`) that must **never** be freed, so `c_char_p` safely copies it into Python `bytes`.
 
-### 2. Operational Impact
-*   If your client applications (e.g. Python asyncio loop or VBA Excel worksheet) behave unexpectedly during profile updates, monitor the standard console output. Internal FFI errors are explicitly printed to standard error to prevent silent data loss while keeping the primary thread non-blocking.
-
----
-
-## 🏷️ Ecosystem Tag Taxonomy
-
-Observability logs and configuration schemas across the Bastien-Antigravity fleet rely on standard tags to categorize notes, schemas, and metrics:
-
-*   **Service Identifier Tag**: Always label the service using `#service/universal-logger`.
-*   **Domain Categorization**: Organized under the `#domain/observability` umbrella.
-*   **Ecosystem Layer**: Placed under `#zone/3-fleet` (Global Fleet CI/CD and Ops).
-
----
-
-## 🛠️ Frequently Asked Questions (FAQ)
-
-### How does the VBA buffer scale under high concurrent access?
-The global static buffer `vbaBuffer` (4KB) is protected by a standard Go `sync.Mutex` inside the compiled dynamic core. If multiple Excel worksheets attempt to query configurations concurrently:
-1.  Access to the buffer is strictly serialized.
-2.  The value is copied to the buffer and immediately read by VBA using `StringFromPtr`.
-3.  The mutex is unlocked, allowing the next query to proceed.
-This ensures complete thread-safety with zero risk of concurrency race conditions or memory overlaps.
-
-### Why do we map dynamic string lookups to `c_void_p` in Python?
-Setting the ctypes return type to `c_char_p` tells Python to automatically convert the returned character pointer into a Python `str` object. During this automated conversion, Python loses the underlying C-heap memory address, making it impossible to deallocate the memory and causing a persistent leak. Setting the return type to `c_void_p` retains the raw memory address, allowing the facade to decode it using `ctypes.string_at()` and manually free it via `DistConf_FreeString`.
-
-### Can I run the logger in a blocking synchronous mode?
-Yes. If you instantiate the **Audit** configuration profile inside `standalone.yaml` or a config server, all logging and notification pipelines operate in a synchronous, blocking mode. In this mode, no messages are dropped, and execution blocks until successful write verification is returned.
+### Why does `libunilog` embed all 21 `DistConf_*` C ABI v1 symbols?
+Loading two separate Go `c-shared` libraries (`libdistconf` + `libunilog`) into the same Python/Rust/C++ process initializes two independent Go runtimes and crashes under TLS/signal contention (`ADR-002` / `ADR-006`). Embedding full `libdistconf` C ABI v1 parity directly inside `libunilog` allows `microservice-toolbox` Python/Rust/C++ clients to share one Go runtime with full scoped-key `DecryptForHandle`, `GetChecked`, and atomic `ConfigSession` refcounting.

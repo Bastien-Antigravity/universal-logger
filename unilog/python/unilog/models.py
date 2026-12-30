@@ -3,16 +3,18 @@
 """
 =============================================================================
 ESSENTIAL PROCESS:
-Data models, enumerations, and type definitions representing log levels,
-metadata containers, and FFI callback signatures for UniLog.
+Data models, enumerations, and type definitions representing canonical 12-level
+UniLog severities (DEBUG=1 through CRITICAL=11).
+Boundary Failure Policy: Fail-Fast raising ValueError on unrecognized or
+non-canonical log level strings (e.g., "WARN", "FATAL", "").
 
 DATA FLOW:
-1. Input: Domain log level definitions and C types.
-2. Logic: Maps Python Enum values to Go core integer constants.
-3. Output: Typed models consumed by the UniLog facade and test runners.
+1. Input: Domain log level definitions or canonical string level names.
+2. Logic: Validates strictly against canonical LogLevel enum members matching Go logger_models.Level.
+3. Output: Typed LogLevel IntEnum values consumed by the UniLog facade and tests.
 
 KEY PARAMETERS:
-- LogLevel: Enumeration of canonical log levels (Debug=1 through Critical=11).
+- LogLevel: Enumeration of canonical log levels (DEBUG=1 through CRITICAL=11).
 =============================================================================
 """
 
@@ -23,7 +25,7 @@ from enum import IntEnum as enumIntEnum
 
 class LogLevel(enumIntEnum):
     """
-    LogLevel constants matching the Go logger_models.Level.
+    Canonical LogLevel constants matching Go flexible-logger/src/models/level.go.
     """
 
     DEBUG = 1
@@ -40,7 +42,13 @@ class LogLevel(enumIntEnum):
 
     # -----------------------------------------------------------------------------------------------
 
-    # Helper to convert string-based levels from config to enum
     @classmethod
-    def from_str(cls, s: str) -> 'LogLevel':
-        return getattr(cls, s.upper(), cls.INFO)
+    def from_str(cls, s: str) -> "LogLevel":
+        """Strictly resolves a canonical log level name; raises ValueError on aliases or blanks."""
+        if not isinstance(s, str):
+            raise ValueError(f"Invalid canonical UniLog level (expected str): {s!r}")
+        normalized = s.strip().upper()
+        member = cls.__members__.get(normalized)
+        if member is None:
+            raise ValueError(f"Invalid canonical UniLog level: {s!r}")
+        return member

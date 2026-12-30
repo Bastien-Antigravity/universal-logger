@@ -1,10 +1,12 @@
 // =============================================================================
 // ESSENTIAL PROCESS:
 // Cargo build script for unilog-rs, locating, compiling, and linking libunilog
-// shared dynamic library across macOS, Linux, and Windows.
+// shared dynamic library across macOS, Linux, and Windows with repo-local
+// libunilog/ prioritized ahead of ~/.bastien/lib so in-repo builds always link
+// the freshly built C ABI v2 + embedded DistConf v1 artifact.
 //
 // DATA FLOW:
-// 1. Input: Target operating system environment variables and project directories.
+// 1. Input: Target OS, env overrides (LIBUNILOG_PATH/LIBUNILOG_DIR), and repo root paths.
 // 2. Logic: Locates prebuilt libunilog or triggers Go c-shared build, emitting linker flags.
 // 3. Output: Cargo linker directives for dynamic linking against libunilog.
 //
@@ -35,6 +37,11 @@ fn main() {
     let mut root_dir = unilog_dir.clone();
     root_dir.pop(); // Go to universal-logger root
 
+    let header_path = root_dir.join("libunilog").join("libunilog.h");
+    if header_path.exists() {
+        println!("cargo:rerun-if-changed={}", header_path.display());
+    }
+
     let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let is_windows = target_os == "windows" || (target_os.is_empty() && cfg!(windows));
     let is_macos = target_os == "macos" || (target_os.is_empty() && cfg!(target_os = "macos"));
@@ -61,14 +68,15 @@ fn main() {
     if let Ok(val) = env::var("LIBUNILOG_DIR") {
         candidates.push(PathBuf::from(val));
     }
+    // Prioritize canonical in-repo libunilog/ ahead of ~/.bastien/lib so local rebuilds take effect immediately
+    candidates.push(root_dir.join("libunilog"));
+    candidates.push(unilog_dir.join("libunilog"));
     if let Ok(home) = env::var("HOME").or_else(|_| env::var("USERPROFILE")) {
         candidates.push(PathBuf::from(home).join(".bastien").join("lib"));
     }
     if !is_windows {
         candidates.push(PathBuf::from("/usr/local/lib"));
     }
-    candidates.push(root_dir.join("libunilog"));
-    candidates.push(unilog_dir.join("libunilog"));
 
     for dir in &candidates {
         if dir.join(&lib_name).exists() {

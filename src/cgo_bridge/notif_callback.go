@@ -1,7 +1,11 @@
 package main
 
 // =============================================================================
-// ESSENTIAL PROCESS: Notification callback registry bridging local alerts from Go channels to C function pointers with deterministic shutdown draining. Failure policy: Drop unserializable payloads with WARNING; exit pump cleanly on session stopCh or queue close.
+// ESSENTIAL PROCESS:
+// Notification callback registry bridging local alerts from Go channels to C
+// function pointers with deterministic shutdown draining.
+// Boundary Failure Policy: Drop unserializable payloads with isolated error_handler
+// WARNING (zero recursive self-logging); exit pump cleanly on stopCh or queue close.
 //
 // DATA FLOW:
 //   1. Listens on UniLog NotifQueue channel for high-severity alerts alongside session stopCh.
@@ -14,39 +18,23 @@ package main
 // =============================================================================
 
 /*
-#ifndef UNILOG_CGO_TYPES_H
-#define UNILOG_CGO_TYPES_H
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
-
-#define UNILOG_OK                   0
-#define UNILOG_ERR_GENERIC          1
-#define UNILOG_ERR_INVALID_HANDLE   2
-#define UNILOG_ERR_KEY_NOT_FOUND    3
-#define UNILOG_ERR_VALIDATION       4
-#define UNILOG_ERR_BUFFER_TOO_SMALL 5
-#define UNILOG_ERR_CLOSED           6
-#define UNILOG_ERR_INVALID_INPUT    7
-
-typedef void (*config_update_cb)(const char* json_data);
-typedef void (*UniLogConfigCallbackEx)(uintptr_t handle, const char* json_data);
-#endif
-
 #ifndef UNILOG_NOTIF_TYPES_H
 #define UNILOG_NOTIF_TYPES_H
+#include <stdint.h>
+#include <stdlib.h>
+
 // Typedefs for the C notification callbacks
 typedef void (*UniLogNotifCallback)(const char* json_msg);
 typedef void (*UniLogNotifCallbackEx)(uintptr_t handle, const char* json_msg);
 
 // Helpers to safely execute C notification callbacks from Go
-static void call_notif_callback(UniLogNotifCallback cb, const char* json_msg) {
+static inline void call_notif_callback(UniLogNotifCallback cb, const char* json_msg) {
     if (cb != NULL) {
         cb(json_msg);
     }
 }
 
-static void call_notif_callback_ex(UniLogNotifCallbackEx cb, uintptr_t handle, const char* json_msg) {
+static inline void call_notif_callback_ex(UniLogNotifCallbackEx cb, uintptr_t handle, const char* json_msg) {
     if (cb != NULL) {
         cb(handle, json_msg);
     }
@@ -60,6 +48,8 @@ import (
 	"unsafe"
 
 	"github.com/Bastien-Antigravity/universal-logger/src/utils"
+
+	error_handler "github.com/Bastien-Antigravity/flexible-logger/src/error_handler"
 )
 
 // -----------------------------------------------------------------------------
@@ -90,9 +80,7 @@ func internalNotificationPump(handle uintptr, session *FacadeSession, notifQueue
 
 			jsonBytes, err := json.Marshal(msg)
 			if err != nil {
-				if session.Logger != nil {
-					session.Logger.Warning("UniLog notification JSON marshal failed: %v", err)
-				}
+				error_handler.ReportInternalWarning("UniLog.CGO", "NotifCallback.Marshal", err.Error())
 				continue
 			}
 
@@ -114,24 +102,24 @@ func internalNotificationPump(handle uintptr, session *FacadeSession, notifQueue
 func UniLog_RegisterNotifCallbackEx(handle uintptr, callback C.UniLogNotifCallbackEx) C.int {
 	session, ok := acquireSession(handle)
 	if !ok {
-		return C.UNILOG_ERR_INVALID_HANDLE
+		return C.int(unilogErrInvalidHandle)
 	}
 	defer session.release()
 
 	if session.Logger == nil {
-		return C.UNILOG_ERR_GENERIC
+		return C.int(unilogErrGeneric)
 	}
 
 	if callback == nil {
 		session.mu.Lock()
 		session.NotifCallbackEx = nil
 		session.mu.Unlock()
-		return C.UNILOG_OK
+		return C.int(unilogOK)
 	}
 
 	queue := session.Logger.GetNotifQueue()
 	if queue == nil {
-		return C.UNILOG_ERR_GENERIC
+		return C.int(unilogErrGeneric)
 	}
 
 	session.mu.Lock()
@@ -146,7 +134,7 @@ func UniLog_RegisterNotifCallbackEx(handle uintptr, callback C.UniLogNotifCallba
 	if shouldStart {
 		go internalNotificationPump(handle, session, queue)
 	}
-	return C.UNILOG_OK
+	return C.int(unilogOK)
 }
 
 // -----------------------------------------------------------------------------

@@ -9,28 +9,14 @@ tags:
 - '#zone/3-fleet'
 ---
 
-# TODO: universal-logger
+# TODO: `universal-logger`
 
-## 🚨 High Priority (Governance Gaps)
-- [x] **VBA Buffer (Purger Rule)**: Replace dynamic C.CString with a fixed-length shared buffer in the Go bridge to eliminate memory leaks without requiring VBA-side freeing (FEAT-003).
-- [x] **FFI Sanitization**: Add strings.TrimSpace and NULL-byte cleaning to all incoming profile names (FEAT-002).
-- [x] **Python Memory Leak**: Audit the `unilog.py` wrapper and ensure EVERY call to Get/GetAddress is followed by a `FreeString` call (FEAT-011).
+## 🟢 Active / Future Enhancements
+- [ ] Optional Windows Excel VBA automated smoke harness in a self-hosted Office runner (currently verified via 64-bit `PtrSafe` ABI audit in `scripts/parity-audit.py` and Windows MinGW DLL builds in `release.yml`).
 
-## 🏗️ Architecture & Refactoring
-- [x] Implement C++ RAII wrapper for session management (FEAT-012).
-- [x] Finalize Rust `unilog-rs` crate documentation (FEAT-013).
-
-## 🧪 Testing & CI/CD
-- [x] Create cross-language build-pipeline for DLL/SO/dylib generation via consolidated Makefile (FEAT-014).
-
-## ✅ Completed
-- [x] **Go Core & CGO Bridge Hardening**: Fixed `UniLog` caller stack skip (`SetCallerSkip(2)` + unified `logInternal`), added lock-free `atomic.Pointer` pre-computed metadata snapshots and hot-path level gates (`UniLog`, `UniLog_LogWithMetadata`, Python `_log`/`_async_log`), unbound local notification queues safely in `UniLog.Close()` without GC finalizers, guarded `vba_buffer` and `last_error_buf` with `sync.Mutex`, prevented duplicate `internalNotificationPump` goroutines, and gated `OwnsConfig` on `UniLog_Close`.
-- [x] **Polyglot Parity & Compliance**: Added `#[track_caller]` + all 11 level helpers/macros to Rust `unilog-rs` and C++ `UniversalLogger.hpp`, standardized Python granular camelCase imports and 95-dash dividers, resolved `setup.py` `HARDCODED_VERSION_TRAVERSAL`, fixed `scripts/build_all.sh` and `scripts/parity-audit.py`, removed subpackage `standalone.yaml` symlinks and duplicate stub docs, and isolated Go/Python/Rust/C++ tests via temp `CONFIG_PATH` / `LOG_DIR`.
-- [x] Initial BDD Spec migration.
-- [x] **VBA Buffer (Purger Rule)**: Replace dynamic C.CString with a fixed-length shared buffer in the Go bridge (FEAT-003).
-- [x] **FFI Sanitization**: Add strings.TrimSpace and NULL-byte cleaning to all incoming profile names (FEAT-002).
-- [x] **Python Memory Leak**: Audit Python wrapper and decode/free raw void pointers to prevent heap leaks (FEAT-011).
-- [x] C++ RAII wrapper for dynamic logger sessions under `unilog/cpp/`.
-- [x] Rust `unilog-rs` crate FFI build linking pop-logic under `unilog/rust/`.
-- [x] Cross-platform Makefile dynamic OS library generation and dynamic `install_name_tool` dynamic ID registration.
-- [x] Reorganized all facades under consolidated `unilog/` layout.
+## ✅ Completed (RC Hardening — 2026-12-30, `ADR-009` / `FEAT-013`)
+- [x] **Code Simplification & Repo Hygiene**: Removed dead `cmd/universal-logger`, `.dockerignore`, 4 subdir `standalone.yaml` symlinks, `debug_callback.py`, `test_memory_leak.py`, `unilog/rust/src/main.rs` (`unilog_demo`), `unilog/cpp/main.cpp` (`unilog_cpp`), `InitService`, `utils.Log`, `utils.GetUnderlyingLogger`, and deprecated static-buffer `UniLog_Config_Get_Safe`; tracked `unilog/rust/Cargo.lock` and added `unilog/python/pyproject.toml`.
+- [x] **Go Core & Zero-Alloc Hot Paths**: Added `BootstrapOptions.AppConfig`, fail-fast `InitE` / `InitWithOptionsE` / `NewDistributedConfigE`, strict `ParseLevelStrict`, 0-arg zero-boxing literal-`%` safe `logInternal`, single-buffer `fmt.Appendf` metadata append, `SetOnLevelChange`, reproducible `-benchmem` benchmarks (`3.91 ns/op, 0 allocs/op` suppressed; `5.75 ns/op, 0 allocs/op` 0-arg active), and isolated `error_handler.ReportInternal*` diagnostics.
+- [x] **CGO Bridge & Embedded `DistConf` C ABI v1 Parity**: Achieved full 21-symbol `libdistconf` C ABI v1 parity (`DistConf_GetABIVersion`, `DistConf_IsValid`, `DistConf_ValidateMandatoryServices`, per-handle `DecryptForHandle`, `GetChecked` empty-value preservation, `AcquireSession`/`ReleaseSession`, C11 `_Thread_local` `errors.c`, `syncUniLogEnvFromC`) and exported zero-CGO `UniLog_GetLevelPtr` with self-contained `libunilog.h` (zero local `#include`s).
+- [x] **Polyglot SDK Hardening**: Wired `UniLog_GetLevelPtr` + strict fail-fast validation across Python (`pyproject.toml`, bounded 512-entry caller-bytes cache, hermetic `resource.getrusage` `test_leak_comparison.py`), Rust (`AtomicI32` `should_log`, stack `[u8; 16]` line formatting, modular `src/tests.rs`, in-repo `build.rs` priority), C++17 (`-std=c++17`, `log_raw` + compile-time stringified `__LINE__` macros), and VBA (removed `UniLog_Config_Get_Safe`, added full 42-symbol 64-bit `PtrSafe` declarations).
+- [x] **Mechanical Gates, Zone-2 Drop-In Proof & Governance**: Refactored `scripts/parity-audit.py` to 0 debloat advisories across 42 symbols; added `UNILOG_ENV_OR_FALLBACK_LEAK` in `08-Squad-Agent`; added Zone-2 `sandbox-testing/02-Scenarios/go/universal_logger_dropin_test.go`; modernized 3-OS `release.yml`; authored root `ARCHITECTURE.md` & `TESTING.md`, `ADR-009`, `FEAT-013`, and normalized `FEAT-001..012` + `Universal-Logger-Hub.md`.

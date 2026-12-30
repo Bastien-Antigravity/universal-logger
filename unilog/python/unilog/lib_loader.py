@@ -4,19 +4,22 @@
 =============================================================================
 ESSENTIAL PROCESS:
 Dynamic library loader for libunilog, locating and binding ctypes FFI function
-signatures across Linux (.so), macOS (.dylib), and Windows (.dll).
+signatures across Linux (.so), macOS (.dylib), and Windows (.dll) for both
+UniLog C ABI v2 and the embedded distributed-config C ABI v1 surface.
+Boundary Failure Policy: Fail-Fast raising RuntimeError on ABI version mismatch;
+records LAST_LOAD_ERROR and emits stderr diagnostic if libunilog cannot be loaded.
 
 DATA FLOW:
 1. Input: Platform OS identifier, environment variables, and filesystem search paths.
-2. Logic: Resolves library file path, loads shared dynamic object, and defines ctypes prototypes matching libunilog.h.
-3. Output: Bound ctypes.CDLL object ready for FFI function invocation.
+2. Logic: Resolves libunilog path, verifies UniLog_GetABIVersion == 2, and binds all UniLog_* and DistConf_* prototypes.
+3. Output: Bound ctypes.CDLL object ready for zero-leak FFI invocation.
 
 KEY PARAMETERS:
-- LIBUNILOG_PATH / LIBUNILOG_DIR: Optional environment override paths.
+- LIBUNILOG_PATH / LIBUNILOG_DIR / LIBDISTCONF_PATH: Optional environment override paths.
 =============================================================================
 """
 
-from ctypes import CDLL as ctypesCDLL, CFUNCTYPE as ctypesCFUNCTYPE, c_char_p as ctypesCCharP, c_int as ctypesCInt, c_longlong as ctypesCLonglong, c_size_t as ctypesCSizeT, c_void_p as ctypesCVoidP
+from ctypes import CDLL as ctypesCDLL, CFUNCTYPE as ctypesCFUNCTYPE, POINTER as ctypesPOINTER, c_char_p as ctypesCCharP, c_int as ctypesCInt, c_longlong as ctypesCLonglong, c_size_t as ctypesCSizeT, c_void_p as ctypesCVoidP
 from ctypes.util import find_library as ctypeUtilFindLibrary
 from os import environ as osEnviron
 from pathlib import Path as pathlibPath
@@ -26,6 +29,7 @@ from typing import Any as typeAny, List as typeList
 # -----------------------------------------------------------------------------------------------
 
 EXPECTED_UNILOG_ABI_VERSION = 2
+EXPECTED_DISTCONF_ABI_VERSION = 1
 LAST_LOAD_ERROR = ""
 
 # -----------------------------------------------------------------------------------------------
@@ -116,9 +120,10 @@ except Exception as err:
 
 # -----------------------------------------------------------------------------------------------
 
-# Shared Bridge Callbacks matching libunilog.h typedefs
+# Shared Bridge Callbacks & Pointer Types matching libunilog.h typedefs
 CALLBACK_TYPE = ctypesCFUNCTYPE(None, ctypesCCharP)
 CALLBACK_EX_TYPE = ctypesCFUNCTYPE(None, ctypesCSizeT, ctypesCCharP)
+C_INT_PTR = ctypesPOINTER(ctypesCInt)
 
 if lib:
     # ABI Contract Verification
@@ -136,12 +141,14 @@ if lib:
     lib.UniLog_FreeString.argtypes = [ctypesCVoidP]
     lib.UniLog_FreeString.restype = None
 
-    # Logging & Flush Interface
+    # Logging, Atomic Level Pointer & Flush Interface
     lib.UniLog_LogWithMetadata.argtypes = [
         ctypesCSizeT, ctypesCLonglong, ctypesCCharP,
         ctypesCCharP, ctypesCCharP, ctypesCCharP, ctypesCCharP,
     ]
     lib.UniLog_LogWithMetadata.restype = None
+    lib.UniLog_GetLevelPtr.argtypes = [ctypesCSizeT]
+    lib.UniLog_GetLevelPtr.restype = C_INT_PTR
     lib.UniLog_SetLevel.argtypes = [ctypesCSizeT, ctypesCLonglong]
     lib.UniLog_SetLevel.restype = None
     lib.UniLog_GetLevel.argtypes = [ctypesCSizeT]
@@ -178,19 +185,46 @@ if lib:
     lib.UniLog_RegisterNotifCallbackEx.argtypes = [ctypesCSizeT, CALLBACK_EX_TYPE]
     lib.UniLog_RegisterNotifCallbackEx.restype = ctypesCInt
 
-    # DISTCONF COMPATIBILITY LAYER (Microservice Toolbox Support)
-    try:
-        lib.DistConf_FreeString.argtypes = [ctypesCVoidP]
-        lib.DistConf_FreeString.restype = None
-        lib.DistConf_New.argtypes = [ctypesCCharP]
-        lib.DistConf_New.restype = ctypesCSizeT
-        lib.DistConf_Get.argtypes = [ctypesCSizeT, ctypesCCharP, ctypesCCharP]
-        lib.DistConf_Get.restype = ctypesCVoidP
-        lib.DistConf_Set.argtypes = [ctypesCSizeT, ctypesCCharP, ctypesCCharP, ctypesCCharP]
-        lib.DistConf_Set.restype = ctypesCLonglong
-        lib.DistConf_GetFullConfig.argtypes = [ctypesCSizeT]
-        lib.DistConf_GetFullConfig.restype = ctypesCVoidP
-        lib.DistConf_Close.argtypes = [ctypesCSizeT]
-        lib.DistConf_Close.restype = None
-    except Exception as err:
-        sysStderr.write(f"unilog.lib_loader : optional DistConf symbols unavailable ({err})\n")
+    # EMBEDDED DISTCONF C ABI v1 COMPATIBILITY LAYER (Single-Runtime ADR-002 / ADR-006)
+    lib.DistConf_GetABIVersion.argtypes = []
+    lib.DistConf_GetABIVersion.restype = ctypesCInt
+    lib.DistConf_FreeString.argtypes = [ctypesCVoidP]
+    lib.DistConf_FreeString.restype = None
+    lib.DistConf_New.argtypes = [ctypesCCharP]
+    lib.DistConf_New.restype = ctypesCSizeT
+    lib.DistConf_Close.argtypes = [ctypesCSizeT]
+    lib.DistConf_Close.restype = None
+    lib.DistConf_Get.argtypes = [ctypesCSizeT, ctypesCCharP, ctypesCCharP]
+    lib.DistConf_Get.restype = ctypesCVoidP
+    lib.DistConf_Set.argtypes = [ctypesCSizeT, ctypesCCharP, ctypesCCharP, ctypesCCharP]
+    lib.DistConf_Set.restype = ctypesCLonglong
+    lib.DistConf_Sync.argtypes = [ctypesCSizeT]
+    lib.DistConf_Sync.restype = ctypesCLonglong
+    lib.DistConf_GetAddress.argtypes = [ctypesCSizeT, ctypesCCharP]
+    lib.DistConf_GetAddress.restype = ctypesCVoidP
+    lib.DistConf_GetGRPCAddress.argtypes = [ctypesCSizeT, ctypesCCharP]
+    lib.DistConf_GetGRPCAddress.restype = ctypesCVoidP
+    lib.DistConf_GetRESTAddress.argtypes = [ctypesCSizeT, ctypesCCharP]
+    lib.DistConf_GetRESTAddress.restype = ctypesCVoidP
+    lib.DistConf_GetCapability.argtypes = [ctypesCSizeT, ctypesCCharP]
+    lib.DistConf_GetCapability.restype = ctypesCVoidP
+    lib.DistConf_GetFullConfig.argtypes = [ctypesCSizeT]
+    lib.DistConf_GetFullConfig.restype = ctypesCVoidP
+    lib.DistConf_GetLastError.argtypes = []
+    lib.DistConf_GetLastError.restype = ctypesCCharP
+    lib.DistConf_GetLastErrorCode.argtypes = []
+    lib.DistConf_GetLastErrorCode.restype = ctypesCLonglong
+    lib.DistConf_Decrypt.argtypes = [ctypesCSizeT, ctypesCCharP]
+    lib.DistConf_Decrypt.restype = ctypesCVoidP
+    lib.DistConf_IsValid.argtypes = [ctypesCSizeT]
+    lib.DistConf_IsValid.restype = ctypesCLonglong
+    lib.DistConf_ApplyFileOverride.argtypes = [ctypesCSizeT, ctypesCCharP]
+    lib.DistConf_ApplyFileOverride.restype = ctypesCVoidP
+    lib.DistConf_ValidateMandatoryServices.argtypes = [ctypesCSizeT]
+    lib.DistConf_ValidateMandatoryServices.restype = ctypesCLonglong
+    lib.DistConf_ShareConfig.argtypes = [ctypesCSizeT, ctypesCCharP]
+    lib.DistConf_ShareConfig.restype = ctypesCLonglong
+    lib.DistConf_OnLiveConfUpdate.argtypes = [ctypesCSizeT, CALLBACK_EX_TYPE]
+    lib.DistConf_OnLiveConfUpdate.restype = None
+    lib.DistConf_OnRegistryUpdate.argtypes = [ctypesCSizeT, CALLBACK_EX_TYPE]
+    lib.DistConf_OnRegistryUpdate.restype = None

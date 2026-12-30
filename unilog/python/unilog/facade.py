@@ -4,19 +4,23 @@
 =============================================================================
 ESSENTIAL PROCESS:
 Primary Python facade for the universal-logger library, providing synchronous
-and asynchronous logging methods, caller stack inspection, explicit error-checked
-config/flush calls, and CGO bridge interop.
+and asynchronous logging methods, zero-CGO atomic level gating via UniLog_GetLevelPtr,
+cached caller-bytes encoding, explicit error-checked config/flush calls, and
+deterministic CGO teardown.
+Boundary Failure Policy: Fail-Fast raising ValueError on empty app_name or
+invalid canonical level, and RuntimeError on missing libunilog, null handle,
+or closed-session config/flush calls.
 
 DATA FLOW:
-1. Input: Application log messages, log levels, metadata, and config keys.
-2. Logic: Inspects caller frames via sys._getframe(), serializes metadata to JSON,
-   and delegates calls to the libunilog CGO shared library.
-3. Output: Dispatches logs, config updates, and local alerts across FFI boundaries.
+1. Input: Application log messages, canonical log levels, metadata, and config keys.
+2. Logic: Reads live atomic Go threshold directly via _level_ptr[0] (~1ns), resolves
+   pre-encoded caller bytes from bounded _CALLER_BYTES_CACHE, and calls libunilog.
+3. Output: Dispatches logs, config updates, and local alerts across the C ABI v2 boundary.
 
 KEY PARAMETERS:
-- app_name: Identifier of the client microservice or application.
+- app_name: Non-empty identifier of the calling microservice or application.
 - config_profile: Configuration strategy ('standalone' or 'service').
-- logger_profile: Logging sink configuration profile ('devel', 'production').
+- logger_profile: Logging sink configuration profile ('devel', 'standard', 'async', etc.).
 =============================================================================
 """
 
@@ -34,6 +38,14 @@ from .lib_loader import lib, CALLBACK_TYPE
 
 # -----------------------------------------------------------------------------------------------
 
+_SMALL_LINE_BYTES: typeTuple[bytes, ...] = tuple(str(i).encode("utf-8") for i in range(8192))
+_CALLER_BYTES_CACHE: typeDict[typeTuple[object, str], typeTuple[bytes, bytes, bytes]] = {}
+_CALLER_BYTES_CACHE_MAX = 512
+_UNKNOWN_BYTES = b"unknown"
+_ZERO_BYTES = b"0"
+
+# -----------------------------------------------------------------------------------------------
+
 
 class UniLog:
     """
@@ -45,27 +57,34 @@ class UniLog:
 
     # -----------------------------------------------------------------------------------------------
 
-    def __init__(self, app_name: str = "python-app", config_profile: str = "standalone",
-                 logger_profile: str = "standard", log_level: typeUnion[str, int, LogLevel] = "info",
-                 use_local_notifier: bool = False, config_handle: int = 0) -> None:
+    def __init__(
+        self,
+        app_name: str,
+        config_profile: str = "standalone",
+        logger_profile: str = "standard",
+        log_level: typeUnion[str, int, LogLevel] = "info",
+        use_local_notifier: bool = False,
+        config_handle: int = 0,
+    ) -> None:
+        if not isinstance(app_name, str) or not app_name.strip():
+            raise ValueError("app_name must be a non-empty string")
         if not lib:
             raise RuntimeError("libunilog shared library not found. Please ensure it is built.")
 
-        # Convert string log level to int for Go
-        level_val = LogLevel.from_str(log_level) if isinstance(log_level, str) else int(log_level)
+        level_val = LogLevel.from_str(log_level) if isinstance(log_level, str) else LogLevel(int(log_level))
 
         self._handle: typeOptional[int] = lib.UniLog_Init(
-            app_name.encode('utf-8'),
-            config_profile.encode('utf-8'),
-            logger_profile.encode('utf-8'),
+            app_name.encode("utf-8"),
+            config_profile.encode("utf-8"),
+            logger_profile.encode("utf-8"),
             ctypesCInt(int(level_val)),
             ctypesCInt(1 if use_local_notifier else 0),
-            config_handle
+            config_handle,
         )
         if not self._handle:
             raise RuntimeError("UniLog_Init returned invalid null handle.")
-        self._min_level: int = int(level_val)
-        self._callback_ref: typeOptional[typeAny] = None  # Keep reference to avoid GC
+        self._level_ptr: typeAny = lib.UniLog_GetLevelPtr(self._handle)
+        self._callback_ref: typeOptional[typeAny] = None
         self._notif_callback_ref: typeOptional[typeAny] = None
         self._sync_subscribers: typeList[typeCallable[[typeDict[str, typeAny]], None]] = []
         self._async_listeners: weakrefWeakSet[ConfigUpdateListener] = weakrefWeakSet()
@@ -105,11 +124,8 @@ class UniLog:
 
     def set_level(self, level: typeUnion[str, int, LogLevel]) -> None:
         """Change the current log level dynamically."""
-        if isinstance(level, str):
-            level = LogLevel.from_str(level)
-        lvl_int = int(level)
-        self._min_level = lvl_int
-        lib.UniLog_SetLevel(self._handle, lvl_int)
+        resolved = LogLevel.from_str(level) if isinstance(level, str) else LogLevel(int(level))
+        lib.UniLog_SetLevel(self._handle, int(resolved))
 
     # -----------------------------------------------------------------------------------------------
 
@@ -121,24 +137,24 @@ class UniLog:
 
     def add_metadata(self, key: str, value: str) -> None:
         """Add a single key-value pair to all future logs."""
-        lib.UniLog_AddMetadata(self._handle, key.encode('utf-8'), value.encode('utf-8'))
+        lib.UniLog_AddMetadata(self._handle, key.encode("utf-8"), value.encode("utf-8"))
 
     # -----------------------------------------------------------------------------------------------
 
     def set_metadata(self, metadata: typeDict[str, typeAny]) -> None:
         """Replace all existing metadata with the provided dictionary."""
         json_data = jsonDumps(metadata)
-        lib.UniLog_SetMetadata(self._handle, json_data.encode('utf-8'))
+        lib.UniLog_SetMetadata(self._handle, json_data.encode("utf-8"))
 
     # -----------------------------------------------------------------------------------------------
 
     def get_config(self, section: str, key: str, default: typeOptional[str] = None) -> typeOptional[str]:
         """Retrieve a configuration value from the distributed config service (Zero-Leak FFI)."""
-        res_ptr = lib.UniLog_Config_Get(self._handle, section.encode('utf-8'), key.encode('utf-8'))
+        res_ptr = lib.UniLog_Config_Get(self._handle, section.encode("utf-8"), key.encode("utf-8"))
         if not res_ptr:
             return default
         try:
-            return ctypesStringAt(res_ptr).decode('utf-8')
+            return ctypesStringAt(res_ptr).decode("utf-8")
         finally:
             lib.UniLog_FreeString(res_ptr)
 
@@ -150,9 +166,9 @@ class UniLog:
             raise RuntimeError("UniLog session is closed")
         rc = lib.UniLog_Config_SetEx(
             self._handle,
-            section.encode('utf-8'),
-            key.encode('utf-8'),
-            value.encode('utf-8'),
+            section.encode("utf-8"),
+            key.encode("utf-8"),
+            value.encode("utf-8"),
         )
         if rc != 0:
             raise RuntimeError(f"UniLog_Config_SetEx failed for [{section}.{key}] with code {rc}")
@@ -172,12 +188,8 @@ class UniLog:
     def _dispatch_update(self, json_data: bytes) -> None:
         """Internal bridge called from Go shared library background thread."""
         try:
-            raw_val = json_data.decode('utf-8')
+            raw_val = json_data.decode("utf-8")
             data = jsonLoads(raw_val)
-
-            logger_section = data.get("logger") if isinstance(data, dict) else None
-            if isinstance(logger_section, dict) and "level" in logger_section:
-                self._min_level = int(LogLevel.from_str(str(logger_section["level"])))
 
             # 1. Dispatch to synchronous subscribers
             for cb in list(self._sync_subscribers):
@@ -194,19 +206,11 @@ class UniLog:
 
     # -----------------------------------------------------------------------------------------------
 
-    def on_config_update(self, callback: typeOptional[typeCallable[[typeDict[str, typeAny]], None]] = None) -> typeOptional[ConfigUpdateListener]:
-        """
-        Registers a mechanism for configuration updates.
-
-        Args:
-            callback: (Optional) A standard Python function. If provided,
-                      registers a traditional synchronous callback.
-
-        Returns:
-            None: If a callback was provided.
-            ConfigUpdateListener: If NO callback was provided. Use with 'async for'.
-        """
-        # Lazy initialization of the single C bridge
+    def on_config_update(
+        self,
+        callback: typeOptional[typeCallable[[typeDict[str, typeAny]], None]] = None,
+    ) -> typeOptional[ConfigUpdateListener]:
+        """Registers a synchronous callback or returns an async ConfigUpdateListener."""
         if not self._initialized_bridge:
             self._callback_ref = CALLBACK_TYPE(self._dispatch_update)
             lib.UniLog_OnConfigUpdate(self._handle, self._callback_ref)
@@ -221,93 +225,125 @@ class UniLog:
     # -----------------------------------------------------------------------------------------------
 
     def on_notification(self, callback: typeCallable[[typeDict[str, typeAny]], None]) -> None:
-        """
-        Registers a callback for local notifications.
-        The callback will receive a dictionary parsed from the notification JSON.
-        """
+        """Registers a callback for local notifications parsed from notification JSON."""
         def _bridge_cb(json_data: bytes) -> None:
             try:
-                data = jsonLoads(json_data.decode('utf-8'))
+                data = jsonLoads(json_data.decode("utf-8"))
                 callback(data)
             except Exception as err:
                 sysStderr.write(f"UniLog : notification callback failed ({err})\n")
 
-        # Keep a reference to the bridge callback to avoid GC
         self._notif_callback_ref = CALLBACK_TYPE(_bridge_cb)
         lib.UniLog_RegisterNotifCallback(self._handle, self._notif_callback_ref)
 
     # -----------------------------------------------------------------------------------------------
 
+    def _should_log(self, lvl_int: int) -> bool:
+        handle = self._handle
+        if not handle:
+            return False
+        level_ptr = self._level_ptr
+        if level_ptr and lvl_int < level_ptr[0]:
+            return False
+        return True
+
+    # -----------------------------------------------------------------------------------------------
+
     def _log(self, level: typeUnion[int, LogLevel], msg: str) -> None:
         lvl_int = int(level)
-        if lvl_int < self._min_level:
+        if not self._should_log(lvl_int):
             return
-        # 1. Capture user caller information
-        caller_info = self._get_caller_info(3)
-
-        # 2. Immediate synchronous execution
-        self._dispatch_log_to_cgo(lvl_int, msg, *caller_info)
+        file_b, line_b, func_b, mod_b = self._get_caller_bytes(3)
+        self._dispatch_log_bytes_to_cgo(lvl_int, msg, file_b, line_b, func_b, mod_b)
 
     # -----------------------------------------------------------------------------------------------
 
     async def _async_log(self, level: typeUnion[int, LogLevel], msg: str) -> None:
         lvl_int = int(level)
-        if lvl_int < self._min_level:
+        if not self._should_log(lvl_int):
             return
-        # 1. Capture user caller information BEFORE moving to background thread
-        caller_info = self._get_caller_info(3)
-
-        # 2. Offload the blocking C-call to the default thread pool executor (non-blocking)
+        file_b, line_b, func_b, mod_b = self._get_caller_bytes(3)
         await asyncioGetRunningLoop().run_in_executor(
             None,
-            self._dispatch_log_to_cgo,
+            self._dispatch_log_bytes_to_cgo,
             lvl_int,
             str(msg),
-            *caller_info
+            file_b,
+            line_b,
+            func_b,
+            mod_b,
         )
 
     # -----------------------------------------------------------------------------------------------
 
-    # Capture caller metadata from the current stack trace
     def _get_caller_info(self, depth: int) -> typeTuple[str, str, str, str]:
+        """Captures string caller metadata from the Python stack frame at depth."""
         try:
             frame = sysGetFrame(depth)
             filename = osPathBasename(frame.f_code.co_filename)
             lineno = str(frame.f_lineno)
             function = frame.f_code.co_name
-            module = frame.f_globals.get('__name__', 'unknown')
+            module = frame.f_globals.get("__name__", "unknown")
             return filename, lineno, function, module
         except (ValueError, AttributeError):
             return "unknown", "0", "unknown", "unknown"
 
     # -----------------------------------------------------------------------------------------------
 
-    # Primary bridge to the Go shared library for all logging events
-    def _dispatch_log_to_cgo(self, level: typeUnion[int, LogLevel], msg: str, filename: str, lineno: str, function: str, module: str) -> None:
-        lib.UniLog_LogWithMetadata(
-            self._handle,
-            int(level),
-            str(msg).encode('utf-8'),
-            filename.encode('utf-8'),
-            lineno.encode('utf-8'),
-            function.encode('utf-8'),
-            module.encode('utf-8')
-        )
+    def _get_caller_bytes(self, depth: int) -> typeTuple[bytes, bytes, bytes, bytes]:
+        """Captures pre-encoded UTF-8 caller bytes using bounded code-object cache and line table."""
+        try:
+            frame = sysGetFrame(depth)
+            code = frame.f_code
+            mod_name = frame.f_globals.get("__name__", "unknown")
+            cache_key = (code, mod_name)
+            cached = _CALLER_BYTES_CACHE.get(cache_key)
+            if cached is None:
+                if len(_CALLER_BYTES_CACHE) >= _CALLER_BYTES_CACHE_MAX:
+                    _CALLER_BYTES_CACHE.clear()
+                cached = (
+                    osPathBasename(code.co_filename).encode("utf-8"),
+                    code.co_name.encode("utf-8"),
+                    str(mod_name).encode("utf-8"),
+                )
+                _CALLER_BYTES_CACHE[cache_key] = cached
+            lineno = frame.f_lineno
+            line_b = _SMALL_LINE_BYTES[lineno] if 0 <= lineno < len(_SMALL_LINE_BYTES) else str(lineno).encode("utf-8")
+            return cached[0], line_b, cached[1], cached[2]
+        except (ValueError, AttributeError):
+            return _UNKNOWN_BYTES, _ZERO_BYTES, _UNKNOWN_BYTES, _UNKNOWN_BYTES
 
     # -----------------------------------------------------------------------------------------------
 
-    # Release the logger session and free shared memory resources
+    def _dispatch_log_bytes_to_cgo(
+        self,
+        level: int,
+        msg: str,
+        file_b: bytes,
+        line_b: bytes,
+        func_b: bytes,
+        mod_b: bytes,
+    ) -> None:
+        handle = self._handle
+        if not handle:
+            return
+        msg_b = msg.encode("utf-8") if isinstance(msg, str) else str(msg).encode("utf-8")
+        lib.UniLog_LogWithMetadata(handle, level, msg_b, file_b, line_b, func_b, mod_b)
+
+    # -----------------------------------------------------------------------------------------------
+
     def close(self) -> None:
-        """Manually release the logger session, draining Go callbacks before releasing Python closures."""
-        handle = getattr(self, '_handle', None)
+        """Manually release the logger session, clearing _level_ptr before draining Go callbacks."""
+        self._level_ptr = None
+        handle = getattr(self, "_handle", None)
         if handle:
             self._handle = None
             lib.UniLog_Close(handle)
-        if hasattr(self, '_async_listeners'):
+        if hasattr(self, "_async_listeners"):
             for listener in list(self._async_listeners):
                 listener.close()
             self._async_listeners.clear()
-        if hasattr(self, '_sync_subscribers'):
+        if hasattr(self, "_sync_subscribers"):
             self._sync_subscribers.clear()
         self._callback_ref = None
         self._notif_callback_ref = None
@@ -320,7 +356,7 @@ class UniLog:
 
     # -----------------------------------------------------------------------------------------------
 
-    def __enter__(self) -> 'UniLog':
+    def __enter__(self) -> "UniLog":
         return self
 
     # -----------------------------------------------------------------------------------------------
@@ -330,7 +366,7 @@ class UniLog:
 
     # -----------------------------------------------------------------------------------------------
 
-    async def __aenter__(self) -> 'UniLog':
+    async def __aenter__(self) -> "UniLog":
         return self.__enter__()
 
     # -----------------------------------------------------------------------------------------------

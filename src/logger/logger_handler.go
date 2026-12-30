@@ -1,16 +1,17 @@
 package logger
 
 // =============================================================================
-// ESSENTIAL PROCESS: Unified logger facade coordinating flexible-logger delegates, thread-safe metadata enrichment, and polyglot caller dispatch.
+// ESSENTIAL PROCESS: Unified logger facade coordinating flexible-logger delegates, lock-free metadata enrichment, zero-boxing 0-arg dispatch, atomic level observation, and polyglot caller forwarding. Failure policy: Short-circuit nil/suppressed calls cleanly; never panic on Close() or queue rebinding.
 //
 // DATA FLOW:
 //   1. Receives logging calls across standard, domain, or polyglot FFI paths.
-//   2. Enriches payloads with thread-safe metadata key-value tags.
-//   3. Forwards structured entries to underlying flexible-logger engine.
+//   2. Evaluates severity threshold lock-free and reads pre-computed atomic.Pointer metadata snapshot.
+//   3. Forwards 0-arg or single-buffer formatted entries to underlying flexible-logger engine with exact SetCallerSkip(2).
 //
 // KEY PARAMETERS:
 //   - UniLog: Primary facade wrapper around flexible-logger Logger.
-//   - metaMu: RWMutex guarding concurrent metadata read/write operations.
+//   - atomicMeta: Lock-free pre-formatted metadata suffix and default module snapshot.
+//   - levelHook: Optional atomic observer notified synchronously whenever SetLevel updates the threshold.
 // =============================================================================
 
 import (
@@ -20,12 +21,10 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/Bastien-Antigravity/universal-logger/src/interfaces"
 	"github.com/Bastien-Antigravity/universal-logger/src/utils"
 
-	"github.com/Bastien-Antigravity/universal-logger/src/interfaces"
-
 	flex_interfaces "github.com/Bastien-Antigravity/flexible-logger/src/interfaces"
-	"github.com/Bastien-Antigravity/flexible-logger/src/profiles"
 )
 
 var _ interfaces.Logger = (*UniLog)(nil)
@@ -33,6 +32,10 @@ var _ interfaces.Logger = (*UniLog)(nil)
 type metaSnapshot struct {
 	suffix     string
 	defaultMod string
+}
+
+type localNotifQueueSetter interface {
+	SetLocalNotifQueue(chan *interfaces.NotifMessage)
 }
 
 // UniLog wraps the flexible-logger library.
@@ -43,6 +46,7 @@ type UniLog struct {
 	Metadata       map[string]string
 	metaMu         sync.RWMutex
 	atomicMeta     atomic.Pointer[metaSnapshot]
+	levelHook      atomic.Pointer[func(utils.Level)]
 	closeHooksMu   sync.Mutex
 	closeHooks     []func()
 	closeOnce      sync.Once
@@ -58,7 +62,9 @@ func NewUniLog(logger flex_interfaces.Logger) *UniLog {
 	}
 
 	// Initialize with 2 to skip both UniLog.logInternal and UniLog.<Helper/Log>
-	res.Logger.SetCallerSkip(2)
+	if res.Logger != nil {
+		res.Logger.SetCallerSkip(2)
+	}
 
 	return res
 }
@@ -137,16 +143,23 @@ func (s *UniLog) logInternal(level utils.Level, format string, args ...any) {
 	if s.Logger == nil || level < s.Logger.GetLevel() {
 		return
 	}
-	var msg string
-	if len(args) > 0 {
-		msg = fmt.Sprintf(format, args...)
-	} else {
-		msg = format
+	snap := s.atomicMeta.Load()
+	if len(args) == 0 {
+		if snap == nil || snap.suffix == "" {
+			s.Logger.Log(level, format)
+			return
+		}
+		s.Logger.Log(level, format+snap.suffix)
+		return
 	}
-	if snap := s.atomicMeta.Load(); snap != nil && snap.suffix != "" {
-		msg += snap.suffix
+	if snap == nil || snap.suffix == "" {
+		s.Logger.Log(level, format, args...)
+		return
 	}
-	s.Logger.Log(level, "%s", msg)
+	buf := make([]byte, 0, len(format)+len(snap.suffix)+32)
+	buf = fmt.Appendf(buf, format, args...)
+	buf = append(buf, snap.suffix...)
+	s.Logger.Log(level, string(buf))
 }
 
 // -----------------------------------------------------------------------------
@@ -228,15 +241,34 @@ func (s *UniLog) Report(format string, args ...any) {
 
 // -----------------------------------------------------------------------------
 
-// SetLevel sets the current log level.
+// SetOnLevelChange registers an optional observer invoked whenever SetLevel updates the threshold.
+func (s *UniLog) SetOnLevelChange(fn func(utils.Level)) {
+	if fn == nil {
+		s.levelHook.Store(nil)
+		return
+	}
+	s.levelHook.Store(&fn)
+}
+
+// -----------------------------------------------------------------------------
+
+// SetLevel sets the current log level and notifies any registered level-change observer.
 func (s *UniLog) SetLevel(level utils.Level) {
-	s.Logger.SetLevel(level)
+	if s.Logger != nil {
+		s.Logger.SetLevel(level)
+	}
+	if hook := s.levelHook.Load(); hook != nil && *hook != nil {
+		(*hook)(level)
+	}
 }
 
 // -----------------------------------------------------------------------------
 
 // GetLevel returns the current log level.
 func (s *UniLog) GetLevel() utils.Level {
+	if s.Logger == nil {
+		return utils.LevelNotSet
+	}
 	return s.Logger.GetLevel()
 }
 
@@ -270,18 +302,27 @@ func (s *UniLog) LogWithCaller(level utils.Level, msg, file, line, function, mod
 // SetCallerSkip sets the number of stack frames to skip when detecting source info.
 // It automatically adds 2 to the provided skip value to account for UniLog facade layers.
 func (s *UniLog) SetCallerSkip(skip int) {
-	s.Logger.SetCallerSkip(skip + 2)
+	if s.Logger != nil {
+		s.Logger.SetCallerSkip(skip + 2)
+	}
 }
 
 // -----------------------------------------------------------------------------
 
-// SetLocalNotifQueue sets the notification channel for the local notifier.
-// It performs a type assertion to find the appropriate wrapper that supports this.
+// SetLocalNotifQueue binds a manual notification channel on underlying loggers supporting it.
+// If UniLog previously owned an internal channel, it unbinds and closes that channel safely first.
 func (s *UniLog) SetLocalNotifQueue(notifChan chan *interfaces.NotifMessage) {
-	if wrapper, ok := s.Logger.(*profiles.NotifLoggerWrapper); ok {
-		wrapper.SetLocalNotifQueue(notifChan)
-		s.NotifQueue = notifChan
+	setter, ok := s.Logger.(localNotifQueueSetter)
+	if !ok {
+		return
 	}
+	if s.OwnedNotifChan != nil && s.OwnedNotifChan != notifChan {
+		setter.SetLocalNotifQueue(nil)
+		close(s.OwnedNotifChan)
+		s.OwnedNotifChan = nil
+	}
+	setter.SetLocalNotifQueue(notifChan)
+	s.NotifQueue = notifChan
 }
 
 // -----------------------------------------------------------------------------
@@ -346,8 +387,10 @@ func (s *UniLog) Close() {
 			hook()
 		}
 
-		if wrapper, ok := s.Logger.(*profiles.NotifLoggerWrapper); ok {
-			wrapper.SetLocalNotifQueue(nil)
+		s.levelHook.Store(nil)
+
+		if setter, ok := s.Logger.(localNotifQueueSetter); ok {
+			setter.SetLocalNotifQueue(nil)
 		}
 		if s.Logger != nil {
 			s.Logger.Close()

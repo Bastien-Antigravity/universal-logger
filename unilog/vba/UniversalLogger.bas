@@ -1,8 +1,9 @@
 ' =============================================================================
 ' ESSENTIAL PROCESS:
 ' VBA standard module providing Excel / Office integration for universal-logger,
-' exposing Declare statements, caller-owned config reads, COM wrapper functions,
-' explicit flush/write status, and clean message pump teardown.
+' exposing Declare statements for UniLog C ABI v2 and full embedded DistConf
+' C ABI v1, caller-owned config reads (UniLog_Config_GetInto), explicit
+' flush/write status, and clean message pump teardown.
 '
 ' DATA FLOW:
 ' 1. Input: VBA string messages, log levels, and procedure caller metadata.
@@ -39,17 +40,17 @@ Option Explicit
         pt As POINTAPI
     End Type
 
-    ' 64-bit Excel
+    ' 64-bit Excel — UniLog C ABI v2
     Private Declare PtrSafe Function UniLog_GetABIVersion Lib "libunilog.dll" () As Long
     Private Declare PtrSafe Function UniLog_Init Lib "libunilog.dll" (ByVal appName As String, ByVal configProfile As String, ByVal loggerProfile As String, ByVal logLevel As Long, ByVal useLocalNotifier As Long, ByVal configHandle As LongPtr) As LongPtr
     Private Declare PtrSafe Sub UniLog_Close Lib "libunilog.dll" (ByVal handle As LongPtr)
     Private Declare PtrSafe Sub UniLog_FreeString Lib "libunilog.dll" (ByVal ptr As LongPtr)
     Private Declare PtrSafe Function UniLog_Config_Get Lib "libunilog.dll" (ByVal handle As LongPtr, ByVal section As String, ByVal key As String) As LongPtr
-    Private Declare PtrSafe Function UniLog_Config_Get_Safe Lib "libunilog.dll" (ByVal handle As LongPtr, ByVal section As String, ByVal key As String) As LongPtr
     Private Declare PtrSafe Function UniLog_Config_GetInto Lib "libunilog.dll" (ByVal handle As LongPtr, ByVal section As String, ByVal key As String, ByVal outBuf As String, ByVal capacity As LongPtr, ByRef required As LongPtr) As Long
     Private Declare PtrSafe Sub UniLog_Config_Set Lib "libunilog.dll" (ByVal handle As LongPtr, ByVal section As String, ByVal key As String, ByVal value As String)
     Private Declare PtrSafe Function UniLog_Config_SetEx Lib "libunilog.dll" (ByVal handle As LongPtr, ByVal section As String, ByVal key As String, ByVal value As String) As Long
     Private Declare PtrSafe Sub UniLog_LogWithMetadata Lib "libunilog.dll" (ByVal handle As LongPtr, ByVal level As LongLong, ByVal msg As String, ByVal file As String, ByVal line As String, ByVal functionName As String, ByVal moduleName As String)
+    Private Declare PtrSafe Function UniLog_GetLevelPtr Lib "libunilog.dll" (ByVal handle As LongPtr) As LongPtr
     Private Declare PtrSafe Sub UniLog_SetLevel Lib "libunilog.dll" (ByVal handle As LongPtr, ByVal level As LongLong)
     Private Declare PtrSafe Function UniLog_GetLevel Lib "libunilog.dll" (ByVal handle As LongPtr) As LongLong
     Private Declare PtrSafe Sub UniLog_AddMetadata Lib "libunilog.dll" (ByVal handle As LongPtr, ByVal key As String, ByVal value As String)
@@ -57,13 +58,28 @@ Option Explicit
     Private Declare PtrSafe Sub UniLog_Flush Lib "libunilog.dll" (ByVal handle As LongPtr)
     Private Declare PtrSafe Function UniLog_FlushEx Lib "libunilog.dll" (ByVal handle As LongPtr) As Long
 
-    ' DISTCONF COMPATIBILITY LAYER (Microservice Toolbox Support)
+    ' EMBEDDED DISTCONF C ABI v1 COMPATIBILITY LAYER (Microservice Toolbox Support)
+    Private Declare PtrSafe Function DistConf_GetABIVersion Lib "libunilog.dll" () As Long
+    Private Declare PtrSafe Sub DistConf_FreeString Lib "libunilog.dll" (ByVal ptr As LongPtr)
     Private Declare PtrSafe Function DistConf_New Lib "libunilog.dll" (ByVal profile As String) As LongPtr
+    Private Declare PtrSafe Sub DistConf_Close Lib "libunilog.dll" (ByVal handle As LongPtr)
     Private Declare PtrSafe Function DistConf_Get Lib "libunilog.dll" (ByVal handle As LongPtr, ByVal section As String, ByVal key As String) As LongPtr
     Private Declare PtrSafe Function DistConf_Set Lib "libunilog.dll" (ByVal handle As LongPtr, ByVal section As String, ByVal key As String, ByVal value As String) As LongLong
+    Private Declare PtrSafe Function DistConf_Sync Lib "libunilog.dll" (ByVal handle As LongPtr) As LongLong
+    Private Declare PtrSafe Function DistConf_GetAddress Lib "libunilog.dll" (ByVal handle As LongPtr, ByVal capability As String) As LongPtr
+    Private Declare PtrSafe Function DistConf_GetGRPCAddress Lib "libunilog.dll" (ByVal handle As LongPtr, ByVal capability As String) As LongPtr
+    Private Declare PtrSafe Function DistConf_GetRESTAddress Lib "libunilog.dll" (ByVal handle As LongPtr, ByVal capability As String) As LongPtr
+    Private Declare PtrSafe Function DistConf_GetCapability Lib "libunilog.dll" (ByVal handle As LongPtr, ByVal capability As String) As LongPtr
     Private Declare PtrSafe Function DistConf_GetFullConfig Lib "libunilog.dll" (ByVal handle As LongPtr) As LongPtr
-    Private Declare PtrSafe Sub DistConf_Close Lib "libunilog.dll" (ByVal handle As LongPtr)
-    Private Declare PtrSafe Sub DistConf_FreeString Lib "libunilog.dll" (ByVal ptr As LongPtr)
+    Private Declare PtrSafe Function DistConf_GetLastError Lib "libunilog.dll" () As LongPtr
+    Private Declare PtrSafe Function DistConf_GetLastErrorCode Lib "libunilog.dll" () As LongLong
+    Private Declare PtrSafe Function DistConf_Decrypt Lib "libunilog.dll" (ByVal handle As LongPtr, ByVal ciphertext As String) As LongPtr
+    Private Declare PtrSafe Function DistConf_IsValid Lib "libunilog.dll" (ByVal handle As LongPtr) As LongLong
+    Private Declare PtrSafe Function DistConf_ApplyFileOverride Lib "libunilog.dll" (ByVal handle As LongPtr, ByVal filename As String) As LongPtr
+    Private Declare PtrSafe Function DistConf_ValidateMandatoryServices Lib "libunilog.dll" (ByVal handle As LongPtr) As LongLong
+    Private Declare PtrSafe Function DistConf_ShareConfig Lib "libunilog.dll" (ByVal handle As LongPtr, ByVal jsonData As String) As LongLong
+    Private Declare PtrSafe Sub DistConf_OnLiveConfUpdate Lib "libunilog.dll" (ByVal handle As LongPtr, ByVal callback As LongPtr)
+    Private Declare PtrSafe Sub DistConf_OnRegistryUpdate Lib "libunilog.dll" (ByVal handle As LongPtr, ByVal callback As LongPtr)
 
     ' --- VBA CALLBACK BRIDGE ---
     Private Declare PtrSafe Sub UniLog_OnConfigUpdate Lib "libunilog.dll" (ByVal handle As LongPtr, ByVal callback As LongPtr)
@@ -88,6 +104,7 @@ Option Explicit
 
     ' Status codes matching libunilog.h
     Private Const UNILOG_ABI_VERSION As Long = 2
+    Private Const DISTCONF_ABI_VERSION As Long = 1
     Private Const UNILOG_OK As Long = 0
     Private Const UNILOG_ERR_BUFFER_TOO_SMALL As Long = 5
 
@@ -109,11 +126,11 @@ Option Explicit
     Private Declare Sub UniLog_Close Lib "libunilog.dll" (ByVal handle As Long)
     Private Declare Sub UniLog_FreeString Lib "libunilog.dll" (ByVal ptr As Long)
     Private Declare Function UniLog_Config_Get Lib "libunilog.dll" (ByVal handle As Long, ByVal section As String, ByVal key As String) As Long
-    Private Declare Function UniLog_Config_Get_Safe Lib "libunilog.dll" (ByVal handle As Long, ByVal section As String, ByVal key As String) As Long
     Private Declare Function UniLog_Config_GetInto Lib "libunilog.dll" (ByVal handle As Long, ByVal section As String, ByVal key As String, ByVal outBuf As String, ByVal capacity As Long, ByRef required As Long) As Long
     Private Declare Sub UniLog_Config_Set Lib "libunilog.dll" (ByVal handle As Long, ByVal section As String, ByVal key As String, ByVal value As String)
     Private Declare Function UniLog_Config_SetEx Lib "libunilog.dll" (ByVal handle As Long, ByVal section As String, ByVal key As String, ByVal value As String) As Long
     Private Declare Sub UniLog_LogWithMetadata Lib "libunilog.dll" (ByVal handle As Long, ByVal level As Long, ByVal msg As String, ByVal file As String, ByVal line As String, ByVal functionName As String, ByVal moduleName As String)
+    Private Declare Function UniLog_GetLevelPtr Lib "libunilog.dll" (ByVal handle As Long) As Long
     Private Declare Sub UniLog_SetLevel Lib "libunilog.dll" (ByVal handle As Long, ByVal level As Long)
     Private Declare Function UniLog_GetLevel Lib "libunilog.dll" (ByVal handle As Long) As Long
     Private Declare Sub UniLog_AddMetadata Lib "libunilog.dll" (ByVal handle As Long, ByVal key As String, ByVal value As String)
@@ -121,15 +138,31 @@ Option Explicit
     Private Declare Sub UniLog_Flush Lib "libunilog.dll" (ByVal handle As Long)
     Private Declare Function UniLog_FlushEx Lib "libunilog.dll" (ByVal handle As Long) As Long
 
-    ' DISTCONF COMPATIBILITY LAYER
+    ' EMBEDDED DISTCONF C ABI v1 COMPATIBILITY LAYER
+    Private Declare Function DistConf_GetABIVersion Lib "libunilog.dll" () As Long
+    Private Declare Sub DistConf_FreeString Lib "libunilog.dll" (ByVal ptr As Long)
     Private Declare Function DistConf_New Lib "libunilog.dll" (ByVal profile As String) As Long
+    Private Declare Sub DistConf_Close Lib "libunilog.dll" (ByVal handle As Long)
     Private Declare Function DistConf_Get Lib "libunilog.dll" (ByVal handle As Long, ByVal section As String, ByVal key As String) As Long
     Private Declare Function DistConf_Set Lib "libunilog.dll" (ByVal handle As Long, ByVal section As String, ByVal key As String, ByVal value As String) As Long
+    Private Declare Function DistConf_Sync Lib "libunilog.dll" (ByVal handle As Long) As Long
+    Private Declare Function DistConf_GetAddress Lib "libunilog.dll" (ByVal handle As Long, ByVal capability As String) As Long
+    Private Declare Function DistConf_GetGRPCAddress Lib "libunilog.dll" (ByVal handle As Long, ByVal capability As String) As Long
+    Private Declare Function DistConf_GetRESTAddress Lib "libunilog.dll" (ByVal handle As Long, ByVal capability As String) As Long
+    Private Declare Function DistConf_GetCapability Lib "libunilog.dll" (ByVal handle As Long, ByVal capability As String) As Long
     Private Declare Function DistConf_GetFullConfig Lib "libunilog.dll" (ByVal handle As Long) As Long
-    Private Declare Sub DistConf_Close Lib "libunilog.dll" (ByVal handle As Long)
-    Private Declare Sub DistConf_FreeString Lib "libunilog.dll" (ByVal ptr As Long)
+    Private Declare Function DistConf_GetLastError Lib "libunilog.dll" () As Long
+    Private Declare Function DistConf_GetLastErrorCode Lib "libunilog.dll" () As Long
+    Private Declare Function DistConf_Decrypt Lib "libunilog.dll" (ByVal handle As Long, ByVal ciphertext As String) As Long
+    Private Declare Function DistConf_IsValid Lib "libunilog.dll" (ByVal handle As Long) As Long
+    Private Declare Function DistConf_ApplyFileOverride Lib "libunilog.dll" (ByVal handle As Long, ByVal filename As String) As Long
+    Private Declare Function DistConf_ValidateMandatoryServices Lib "libunilog.dll" (ByVal handle As Long) As Long
+    Private Declare Function DistConf_ShareConfig Lib "libunilog.dll" (ByVal handle As Long, ByVal jsonData As String) As Long
+    Private Declare Sub DistConf_OnLiveConfUpdate Lib "libunilog.dll" (ByVal handle As Long, ByVal callback As Long)
+    Private Declare Sub DistConf_OnRegistryUpdate Lib "libunilog.dll" (ByVal handle As Long, ByVal callback As Long)
 
     Private Const UNILOG_ABI_VERSION As Long = 2
+    Private Const DISTCONF_ABI_VERSION As Long = 1
     Private Const UNILOG_OK As Long = 0
     Private Const UNILOG_ERR_BUFFER_TOO_SMALL As Long = 5
 #End If

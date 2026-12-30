@@ -1,7 +1,12 @@
 package main
 
 // =============================================================================
-// ESSENTIAL PROCESS: CGO export functions for distributed configuration access, caller-owned buffer reads, error-reporting writes, and serialized FIFO update callbacks. Failure policy: Return explicit UNILOG_ERR_* status codes on write/buffer failures; Drop-Oldest + WARNING on config update queue saturation.
+// ESSENTIAL PROCESS:
+// CGO export functions for distributed configuration access, caller-owned buffer
+// reads (UniLog_Config_GetInto), error-reporting writes, and serialized FIFO update
+// callbacks. Boundary Failure Policy: Return explicit UNILOG_ERR_* status codes on
+// write/buffer failures; Drop-Oldest + isolated error_handler WARNING on config
+// update queue saturation (zero recursive self-logging).
 //
 // DATA FLOW:
 //   1. Acquires active FacadeSession via lock-free atomic guard.
@@ -9,7 +14,7 @@ package main
 //   3. Enqueues live configuration diffs into a per-session FIFO pump dispatching sequentially to FFI/VBA callbacks.
 //
 // KEY PARAMETERS:
-//   - UniLog_Config_Get / UniLog_Config_GetInto / UniLog_Config_Get_Safe: Configuration queries across C ABI.
+//   - UniLog_Config_Get / UniLog_Config_GetInto: Configuration queries across C ABI v2.
 //   - UniLog_Config_Set / UniLog_Config_SetEx: Configuration writes returning explicit status codes.
 //   - UniLog_OnConfigUpdate / UniLog_OnConfigUpdateEx: Registers single-arg or handle-aware live update callbacks.
 // =============================================================================
@@ -32,24 +37,46 @@ package main
 
 typedef void (*config_update_cb)(const char* json_data);
 typedef void (*UniLogConfigCallbackEx)(uintptr_t handle, const char* json_data);
-#endif
 
-static char vba_buffer[4096];
-
-static inline char* get_vba_buffer(void) {
-    return vba_buffer;
+static inline void call_config_update_cb(config_update_cb cb, const char* json_data) {
+    if (cb) {
+        cb(json_data);
+    }
 }
+
+static inline void call_config_update_cb_ex(UniLogConfigCallbackEx cb, uintptr_t handle, const char* json_data) {
+    if (cb) {
+        cb(handle, json_data);
+    }
+}
+#endif
 */
 import "C"
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
-	"sync"
 	"unsafe"
+
+	error_handler "github.com/Bastien-Antigravity/flexible-logger/src/error_handler"
 )
 
-var vbaBufferMu sync.Mutex
+// -----------------------------------------------------------------------------
+
+func invokeRegisteredConfigCallbacks(handle uintptr, cbPtr, cbExPtr unsafe.Pointer, jsonData string) {
+	if cbPtr == nil && cbExPtr == nil {
+		return
+	}
+	cStr := C.CString(jsonData)
+	defer C.free(unsafe.Pointer(cStr))
+	if cbPtr != nil {
+		C.call_config_update_cb(C.config_update_cb(cbPtr), cStr)
+	}
+	if cbExPtr != nil {
+		C.call_config_update_cb_ex(C.UniLogConfigCallbackEx(cbExPtr), C.uintptr_t(handle), cStr)
+	}
+}
 
 // -----------------------------------------------------------------------------
 
@@ -86,9 +113,7 @@ func ensureConfigPumpLocked(handle uintptr, session *FacadeSession) {
 		}
 		jsonData, err := json.Marshal(update)
 		if err != nil {
-			if session.Logger != nil {
-				session.Logger.Warning("UniLog config update JSON marshal failed: %v", err)
-			}
+			error_handler.ReportInternalWarning("UniLog.CGO", "ConfigUpdate.Marshal", err.Error())
 			return
 		}
 
@@ -102,9 +127,7 @@ func ensureConfigPumpLocked(handle uintptr, session *FacadeSession) {
 			case <-session.cfgUpdateCh:
 			default:
 			}
-			if session.Logger != nil {
-				session.Logger.Warning("UniLog config update queue saturated; dropped oldest update")
-			}
+			error_handler.ReportInternalWarning("UniLog.CGO", "ConfigUpdate.Queue", "config update queue saturated; dropped oldest update")
 			select {
 			case <-session.stopCh:
 			case session.cfgUpdateCh <- payload:
@@ -116,52 +139,19 @@ func ensureConfigPumpLocked(handle uintptr, session *FacadeSession) {
 
 // -----------------------------------------------------------------------------
 
-//export UniLog_Config_Get_Safe
-func UniLog_Config_Get_Safe(handle uintptr, section, key *C.char) *C.char {
-	session, ok := acquireSession(handle)
-	if !ok {
-		return nil
-	}
-	defer session.release()
-
-	if session.Config == nil || section == nil || key == nil {
-		return nil
-	}
-
-	val := session.Config.Get(C.GoString(section), C.GoString(key))
-	if val == "" {
-		return nil
-	}
-
-	vbaBufferMu.Lock()
-	defer vbaBufferMu.Unlock()
-
-	bufPtr := C.get_vba_buffer()
-	b := []byte(val)
-	if len(b) >= 4096 {
-		b = b[:4095]
-	}
-	C.memcpy(unsafe.Pointer(bufPtr), unsafe.Pointer(&b[0]), C.size_t(len(b)))
-	*(*C.char)(unsafe.Pointer(uintptr(unsafe.Pointer(bufPtr)) + uintptr(len(b)))) = 0
-
-	return bufPtr
-}
-
-// -----------------------------------------------------------------------------
-
 //export UniLog_Config_GetInto
 func UniLog_Config_GetInto(handle uintptr, section, key *C.char, outBuf *C.char, capacity C.size_t, required *C.size_t) C.int {
 	session, ok := acquireSession(handle)
 	if !ok {
-		return C.UNILOG_ERR_INVALID_HANDLE
+		return C.int(unilogErrInvalidHandle)
 	}
 	defer session.release()
 
 	if session.Config == nil {
-		return C.UNILOG_ERR_GENERIC
+		return C.int(unilogErrGeneric)
 	}
 	if section == nil || key == nil {
-		return C.UNILOG_ERR_INVALID_INPUT
+		return C.int(unilogErrInvalidInput)
 	}
 
 	val := session.Config.Get(C.GoString(section), C.GoString(key))
@@ -169,7 +159,7 @@ func UniLog_Config_GetInto(handle uintptr, section, key *C.char, outBuf *C.char,
 		if required != nil {
 			*required = 0
 		}
-		return C.UNILOG_ERR_KEY_NOT_FOUND
+		return C.int(unilogErrKeyNotFound)
 	}
 
 	need := len(val) + 1
@@ -180,13 +170,13 @@ func UniLog_Config_GetInto(handle uintptr, section, key *C.char, outBuf *C.char,
 		if outBuf != nil && capacity > 0 {
 			*outBuf = 0
 		}
-		return C.UNILOG_ERR_BUFFER_TOO_SMALL
+		return C.int(unilogErrBufferTooSmall)
 	}
 
 	b := []byte(val)
 	C.memcpy(unsafe.Pointer(outBuf), unsafe.Pointer(&b[0]), C.size_t(len(b)))
 	*(*C.char)(unsafe.Pointer(uintptr(unsafe.Pointer(outBuf)) + uintptr(len(b)))) = 0
-	return C.UNILOG_OK
+	return C.int(unilogOK)
 }
 
 // -----------------------------------------------------------------------------
@@ -216,30 +206,28 @@ func UniLog_Config_Get(handle uintptr, section, key *C.char) *C.char {
 func UniLog_Config_SetEx(handle uintptr, section, key, value *C.char) C.int {
 	session, ok := acquireSession(handle)
 	if !ok {
-		return C.UNILOG_ERR_INVALID_HANDLE
+		return C.int(unilogErrInvalidHandle)
 	}
 	defer session.release()
 
 	if session.Config == nil {
-		return C.UNILOG_ERR_GENERIC
+		return C.int(unilogErrGeneric)
 	}
 	if section == nil || key == nil || value == nil {
-		return C.UNILOG_ERR_INVALID_INPUT
+		return C.int(unilogErrInvalidInput)
 	}
 
 	sec := C.GoString(section)
 	k := C.GoString(key)
 	v := C.GoString(value)
 	if err := session.Config.SetConfig(sec, k, v); err != nil {
-		if session.Logger != nil {
-			session.Logger.Error("UniLog_Config_SetEx failed for [%s.%s]: %v", sec, k, err)
-		}
+		error_handler.ReportInternalError("UniLog.CGO", "UniLog_Config_SetEx", err, fmt.Sprintf("%s.%s", sec, k))
 		if strings.Contains(strings.ToLower(err.Error()), "validation") {
-			return C.UNILOG_ERR_VALIDATION
+			return C.int(unilogErrValidation)
 		}
-		return C.UNILOG_ERR_GENERIC
+		return C.int(unilogErrGeneric)
 	}
-	return C.UNILOG_OK
+	return C.int(unilogOK)
 }
 
 // -----------------------------------------------------------------------------
@@ -255,12 +243,12 @@ func UniLog_Config_Set(handle uintptr, section, key, value *C.char) {
 func UniLog_OnConfigUpdateEx(handle uintptr, cb C.UniLogConfigCallbackEx) C.int {
 	session, ok := acquireSession(handle)
 	if !ok {
-		return C.UNILOG_ERR_INVALID_HANDLE
+		return C.int(unilogErrInvalidHandle)
 	}
 	defer session.release()
 
 	if session.Config == nil {
-		return C.UNILOG_ERR_GENERIC
+		return C.int(unilogErrGeneric)
 	}
 
 	session.mu.Lock()
@@ -269,7 +257,7 @@ func UniLog_OnConfigUpdateEx(handle uintptr, cb C.UniLogConfigCallbackEx) C.int 
 		ensureConfigPumpLocked(handle, session)
 	}
 	session.mu.Unlock()
-	return C.UNILOG_OK
+	return C.int(unilogOK)
 }
 
 // -----------------------------------------------------------------------------

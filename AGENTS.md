@@ -11,33 +11,34 @@ tags:
 - '#zone/3-fleet'
 ---
 
-# AGENTS.md: universal-logger
+# AGENTS.md: `universal-logger`
 
 ## Service Mission & Architecture Role
-`universal-logger` is the standard logging library and abstraction layer across the Bastien-Antigravity ecosystem. It decouples microservices from concrete logging backends by enforcing the unified `Logger` interface (`Debug`, `Info`, `Warning`, `Error`, `Critical`), supporting structured metadata, multi-sink dispatch (Console, File, Network/SafeSocket to `log-server`), and polyglot CGO bindings (`libunilog`).
+`universal-logger` is the Tier-2 polyglot logging and configuration facade across the Bastien-Antigravity ecosystem. It orchestrates `distributed-config` and `flexible-logger`, owns structured key-value metadata enrichment (`AddMetadata`, `SetMetadata`, `GetMetadata`), and exports a single compiled Go shared library (`libunilog`) containing both **UniLog C ABI v2** and the full **embedded `DistConf` C ABI v1** surface for Python, Rust, C++17, and Excel/VBA.
 
-- **Ecosystem Role**: Universal logging engine and standard interface.
-- **Sinks**:
-  - Console / Stdout
-  - Rolling File Sink
-  - Network Sink (streams over `safe-socket` to `log-server` on port `9020`)
-- **Shared CGO Core**: `libunilog` exported for Python, Rust, and C++ callers.
-- **Configuration Link**: `standalone.yaml -> ../docker-deployment/modes/local/config/native.yaml`
+- **Ecosystem Role**: Tier-2 polyglot logging facade & single-runtime FFI library (`ADR-002`, `ADR-006`, `ADR-009`).
+- **Underlying Sinks (via `flexible-logger`)**: Console, Rolling File (`local.<svc>.log_dir`), and Network (`safe-socket` `auto-hello` TCP/mTLS to `log-server:9020` and `notif-server:1026`).
+- **Canonical Shared Library**: `libunilog/libunilog.{dylib,so,dll}` + self-contained `libunilog/libunilog.h` (zero local `#include "..."`).
+- **Local Dev Symlink**: Root `standalone.yaml -> ../docker-deployment/modes/local/config/native.yaml` (never depended upon by Zone-1 unit tests).
 
 ## Key Build & Test Commands
 ```bash
-# Run tests
-go test -v ./...
+# Build shared CGO library & self-contained header
+make build-lib
 
-# Build CLI demo / tool
-go build -o bin/universal-logger ./cmd/universal-logger
+# Standalone Go vet, build & race suite (CI-identical)
+make verify-standalone
 
-# Build shared CGO engine
-make shared-lib
+# Reproducible facade benchmarks (-benchmem)
+make bench
+
+# Full 4-language test suite + strict 42-symbol ABI parity audit
+make test
 ```
 
-## AI Development & Integration Guidelines
-1. **Never Panic in Logger**: Logging failures must fail gracefully to stderr/console and never crash the host service.
-2. **SafeSocket Network Sink Stability**: Ensure network reconnection backoff does not block worker threads.
-3. **Header Ritual**: All source files MUST begin with the Triple-Block header (`ESSENTIAL PROCESS`, `DATA FLOW`, `KEY PARAMETERS`).
-4. **Section Dividers**: Use `// -----------------------------------------------------------------------------` between exported methods.
+## AI Development & Integration Invariants
+1. **Strict SoC & Zero Recursive Self-Logging**: Never move metadata maps down into `flexible-logger` and never emit internal bridge/bootstrap faults via `session.Logger.*`; always use `flexible-logger/src/error_handler.ReportInternal*`.
+2. **Cold-Path Fail-Fast & Zero Env/Fallback Leaks (`UNILOG_ENV_OR_FALLBACK_LEAK`)**: Never read `os.Getenv` / `os.LookupEnv` in Go outside `src/cgo_bridge/` (which syncs C-level env vars for `c-shared` runtimes). Always require non-empty `app_name`, strict canonical log levels (`ParseLevelStrict` / `LogLevel.from_str`), and `BootstrapOptions.AppConfig` propagation.
+3. **Self-Contained `libunilog.h` & Safe Memory Ownership**: Keep `UNILOG_CGO_TYPES_H`, `UNILOG_NOTIF_TYPES_H`, and `UNILOG_DISTCONF_HELPERS_H` in one file each with zero local `#include "..."`. Never reintroduce `UniLog_Config_Get_Safe`; use `UniLog_Config_GetInto` or `UniLog_Config_Get` + `UniLog_FreeString`.
+4. **Zero-UAF Atomic Level Pointer (`UniLog_GetLevelPtr`)**: Every polyglot wrapper must clear its cached level pointer **before** calling `UniLog_Close`, and `closeSession` must free `levelSlot` **last** after draining calls and callback pumps.
+5. **Bastien Coding Rituals**: Triple-Block headers (`ESSENTIAL PROCESS` with explicit boundary failure policy, `DATA FLOW`, `KEY PARAMETERS`), 77-dash dividers in Go/C++/C, 95-dash dividers in Python/Rust/VBA, 4-block Go imports, and granular single-line camelCase Python stdlib/external imports.

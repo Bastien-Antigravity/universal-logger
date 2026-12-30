@@ -527,3 +527,71 @@ func TestUniLog_Flush_DrainsAsyncSinkWithoutClosing(t *testing.T) {
 		t.Fatalf("Expected post-flush-error after second Flush")
 	}
 }
+
+// -----------------------------------------------------------------------------
+
+func TestUniLog_ZeroArgLiteralPercentSafety(t *testing.T) {
+	sink := &capturingSink{}
+	flexEngine := flex_factory.CreateLogEngine("literal-pct-test", flex_models.LevelDebug, sink, false, 0).(*flex_engine.LogEngine)
+	ul := logger.NewUniLog(flexEngine)
+	defer ul.Close()
+
+	noMetaMsg := "buffer utilization 95% nominal"
+	withMetaMsg := "retry rate 40% threshold"
+	infoFn := ul.Info
+	warnFn := ul.Warning
+	infoFn(noMetaMsg)
+	ul.AddMetadata("mission_id", "RC-009")
+	warnFn(withMetaMsg)
+
+	entries := sink.getEntries()
+	if len(entries) != 2 {
+		t.Fatalf("Expected 2 entries, got %d", len(entries))
+	}
+	if entries[0].Message != "buffer utilization 95% nominal" {
+		t.Errorf("0-arg literal %% corrupted without meta: got %q", entries[0].Message)
+	}
+	if entries[1].Message != "retry rate 40% threshold [meta: mission_id=RC-009]" {
+		t.Errorf("0-arg literal %% corrupted with meta: got %q", entries[1].Message)
+	}
+}
+
+// -----------------------------------------------------------------------------
+
+func TestUniLog_SetOnLevelChangeAndNotifQueueRebind(t *testing.T) {
+	t.Setenv("LOG_DIR", t.TempDir())
+	wrapper := flex_profiles.NewDevelLogger("hook-rebind-test", true)
+	ul := logger.NewUniLog(wrapper)
+	defer ul.Close()
+
+	var observed []utils.Level
+	ul.SetOnLevelChange(func(lvl utils.Level) {
+		observed = append(observed, lvl)
+	})
+	ul.SetLevel(utils.LevelWarning)
+	ul.SetLevel(utils.LevelDebug)
+
+	if len(observed) != 2 || observed[0] != utils.LevelWarning || observed[1] != utils.LevelDebug {
+		t.Fatalf("Unexpected level observer sequence: %+v", observed)
+	}
+
+	owned := make(chan *utils.NotifMessage, 4)
+	ul.OwnedNotifChan = owned
+	ul.SetLocalNotifQueue(owned)
+
+	replacement := make(chan *utils.NotifMessage, 4)
+	ul.SetLocalNotifQueue(replacement)
+	if ul.OwnedNotifChan != nil {
+		t.Fatal("Expected previous OwnedNotifChan to be cleared on queue rebind")
+	}
+
+	ul.Warning("rebound-alert")
+	select {
+	case msg := <-replacement:
+		if msg == nil || msg.Message != "rebound-alert" {
+			t.Fatalf("Unexpected alert on rebound channel: %+v", msg)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Timed out waiting for alert on rebound notification channel")
+	}
+}

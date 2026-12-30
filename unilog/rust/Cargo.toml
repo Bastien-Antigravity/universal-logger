@@ -14,7 +14,3 @@ serde_json = "1.0"
 [lib]
 name = "unilog_rs"
 path = "src/lib.rs"
-
-[[bin]]
-name = "unilog_demo"
-path = "src/main.rs"

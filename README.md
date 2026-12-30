@@ -11,27 +11,27 @@ tags:
 
 # Universal Logger
 
-A unified, high-performance, cross-platform logging and configuration facade. Universal Logger provides a single, consistent API across multiple languages (Go, Python, Rust, C++, VBA) by orchestrating [Distributed-Config](https://github.com/Bastien-Antigravity/distributed-config) and [Flexible-Logger](https://github.com/Bastien-Antigravity/flexible-logger) via a high-performance CGO bridge.
+A unified, high-performance, cross-platform logging and configuration facade. Universal Logger provides a consistent API across Go, Python, Rust, C++17, and Excel/VBA by orchestrating [Distributed-Config](https://github.com/Bastien-Antigravity/distributed-config) and [Flexible-Logger](https://github.com/Bastien-Antigravity/flexible-logger) through a single compiled Go shared library (`libunilog.{so,dylib,dll}`) exporting both **UniLog C ABI v2** and the complete **embedded `DistConf` C ABI v1** surface.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for architecture details and measured `-benchmem` benchmarks, and [TESTING.md](TESTING.md) for the full polyglot verification suite.
 
 ## 🏗️ Architecture
 
-Universal Logger acts as a "Universal Adapter." Since modernization 2026, it centers on a **Compiled Go Core** distributed as a shared library (`.dll`, `.so`, `.dylib`), ensuring 100% telemetry parity across all technological stacks.
-
 ```mermaid
 flowchart TD
-    subgraph Client_Layers [Native Facades]
-        Py["Python (ctypes)"] ~~~ Rs["Rust (FFI/unilog-rs)"] ~~~ Cpp["C++ (RAII Wrapper)"] ~~~ VBA["VBA (WinMessagePump)"] ~~~ Go["Go Native"]
+    subgraph Client_Layers [Native Facades + Zero-CGO Atomic Level Gate]
+        Py["Python (unilog / ctypes)"] ~~~ Rs["Rust (unilog-rs)"] ~~~ Cpp["C++17 (UniversalLogger.hpp)"] ~~~ VBA["VBA (WinMessagePump)"] ~~~ Go["Go Native (*UniLog)"]
     end
 
-    subgraph Bridge_Layer [Shared Engine]
-        DLL["libunilog.dll/so"]
+    subgraph Bridge_Layer [Single Shared Go Runtime]
+        DLL["libunilog.{so,dylib,dll}<br/>UniLog C ABI v2 + DistConf C ABI v1"]
     end
 
     subgraph Core_Layer [Go Core]
-        Facade["Universal Facade"]
+        Facade["Universal Facade (src/bootstrap + src/logger)"]
     end
 
-    subgraph Components [Underlying Systems]
+    subgraph Components [Foundation Engines]
         Config["Distributed Config"] ~~~ Logger["Flexible Logger"]
     end
 
@@ -40,70 +40,69 @@ flowchart TD
     Core_Layer --> Components
 ```
 
-## 🚀 Modernization 2026 (Phase 1 & 2)
+## 🚀 Key Capabilities
 
-The project has transitioned to a **Shared Library First** approach:
-- **Phase 1 (Successful)**: Modernized Python `microservice-toolbox` with a robust `UniLogger` wrapper.
-- **Phase 2 (Successful)**: Modernized Rust `microservice-toolbox` with the `unilog-rs` crate and automated DLL linking.
-- **Unified Telemetry**: ALL languages now share the same Go-based configuration loading, environment resolution, and asynchronous logging sinks.
-
-## 🚀 Key Features
-
-- **Multi-Language Parity**: Identical behavior, all 12 canonical log levels (11 active severity helpers + `NOTSET`), and structured log formats across Go, Python, Rust (`#[track_caller]`), C++, and VBA.
-- **Lock-Free Facade Gating**: Fast-path severity threshold checks and pre-computed `atomic.Pointer` metadata snapshots avoid mutexes and map sorting at the `UniLog` facade boundary (while downstream `flexible-logger` sinks use bounded channels and synchronized writers).
-- **DLL-Based Core**: One library to rule them all—fixes applied to the Go core benefit all languages instantly.
-- **Profile-Driven Logging Modes**: Supports both non-blocking async profiles (`standard`, `cloud`, `high_perf`, `async`) and synchronous/blocking profiles (`devel`, `minimal`, `audit`), with explicit `Flush()` / `UniLog_FlushEx()` across all languages.
-- **Dynamic Configuration**: Real-time configuration updates with multiplexed subscriber routing, handle-tagged FFI callbacks, caller-owned `UniLog_Config_GetInto` reads, and explicit error-reporting `UniLog_Config_SetEx` writes.
-- **State Inspection**: `GetLevel()` accessor across all facades for real-time verification of active log levels.
-- **Lifecycle Management**: Explicit `.Close()` / RAII / context-manager teardown with lock-free in-flight session draining, callback goroutine synchronization, and refcounted shared config leases.
+- **Single-Runtime Polyglot Parity**: One compiled Go shared library (`libunilog`) and self-contained header (`libunilog/libunilog.h`, zero local `#include`s) serve Python, Rust, C++17, and VBA with both UniLog C ABI v2 (20 exports) and full embedded `DistConf` C ABI v1 (21 exports, per-handle `DecryptForHandle`, `GetChecked`, C11 `_Thread_local` `errors.c`, `C.getenv` sync).
+- **Zero-Alloc & Zero-CGO Hot Paths**:
+  - Go facade: lock-free `atomic.Pointer` metadata snapshots, 0-arg zero-boxing literal-`%` safe dispatch (`3.9 ns/op, 0 allocs/op` suppressed; `5.75 ns/op, 0 allocs/op` active 0-arg), and single-buffer `fmt.Appendf` metadata formatting.
+  - Polyglot FFI: `UniLog_GetLevelPtr` exposes an atomic C-heap level slot kept in live sync with both `SetLevel` and dynamic `logger.level` updates, giving Python (with bounded caller-bytes cache), Rust (with stack `[u8; 16]` line formatting), and C++17 (with compile-time stringified `__LINE__` `log_raw` macros) ~1 ns suppressed-log short-circuiting.
+- **Fail-Fast Cold-Path Dynamism**: `InitE` / `InitWithOptionsE` validate canonical levels (`ParseLevelStrict`), require non-empty service names across Go/Python/Rust/C++, propagate `BootstrapOptions.AppConfig` into `flexible-logger` (preserving `local.<svc>.tls`, `local.<svc>.log_dir`, rotation/drain settings), and route internal diagnostics through isolated `flexible-logger/src/error_handler` (zero recursive self-logging).
+- **Safe Memory & Lifecycle Ownership**: Lock-free `FacadeSession` atomic acquire/release/drain, refcounted shared `configLease` (including borrowed `DistConf` handles), caller-owned `UniLog_Config_GetInto` buffer reads, library-owned `UniLog_FreeString` deallocation, and explicit `UniLog_Config_SetEx` / `UniLog_FlushEx` status codes.
 
 ## 📊 Operational Profiles
-
-Universal Logger uses "prescribed strategies" to ensure the right balance of reliability and performance for every use case.
 
 | Profile | Config | Logger | Connection Strategy | Mode | Use Case |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Local Dev** | `standalone` | `devel` | Standard | Blocking | Rapid local iteration. |
 | **Production** | `production` | `standard` | Standard | Non-Blocking | General multi-sink logging. |
-| **Audit** | `production` | `audit` | **Critical** | **Indefinite** | Local `fsync` audit trail + blocking TCP stream (no server-ACK). |
-| **Cloud Native** | `production` | `cloud` | Standard | Non-Blocking | Microservices / K8s (Async JSON + TCP). |
+| **Audit** | `production` | `audit` | **Critical** | **Indefinite** | Local `fsync` audit trail + blocking TCP/mTLS stream. |
+| **Cloud Native** | `production` | `cloud` | Standard | Non-Blocking | Microservices / K8s (Async JSON + TCP/mTLS). |
 | **High Load** | `production` | `high_perf` | **Performance** | Non-Blocking | Low-latency telemetry (Async SafeSocket TCP / Cap'n Proto). |
 | **Fully Async** | `production` | `async` *(alias: `no_lock`)* | **Performance** | Non-Blocking | Non-blocking caller I/O across console, file, and TCP sinks. |
-| **Testing** | `test` | `minimal` | Standard | Blocking | CI/CD environments. |
-| **Monitor** | `staging` | `notif_logger` | Standard | Non-Blocking | Remote health monitoring. |
-
-### 🛡️ Reliability & Connection Modes
-Starting in **v1.1.7**, connection management is profile-driven:
-- **Blocking**: Wait for a successful connection before starting the service (standard for dev/test).
-- **Non-Blocking**: Start the application immediately; the logger connects in the background.
-- **Indefinite**: Used by the `Audit` profile. It retries TCP reconnection indefinitely with exponential backoff and jitter, paired with per-write local file `fsync` (`SyncOnWrite`). Note that `log-server` receives logs over a one-way framed Cap'n Proto stream without per-record application ACKs; local disk durability is guaranteed by `fsync`, while remote server delivery is synchronous best-effort TCP transmission.
+| **Testing** | `test` | `minimal` | Standard | Blocking | Hermetic CI/CD environments. |
+| **Monitor** | `staging` | `notif_logger` | Standard | Non-Blocking | Async logging with local notification queue enabled. |
 
 ## 🛠️ Project Structure
 
-- `src/`: Go core and CGO bridge implementation.
-- `libunilog/`: Canonical generated CGO shared library and single-source header (`libunilog.h`, `libunilog.dylib`/`.so`/`.dll`).
-- `unilog/`: Consolidated native language facades:
-  - `unilog/python/`: Python facade (`UniLog`, `ConfigUpdateListener`) with weak-reference listener cleanup.
-  - `unilog/rust/`: Rust `unilog-rs` crate with per-handle callback registry and panic containment.
-  - `unilog/vba/`: Excel/Access integration via Windows Message Pump and caller-owned buffer queries.
-  - `unilog/cpp/`: C++ RAII wrapper header compiling directly against `libunilog/libunilog.h`.
+- `src/bootstrap/`: Fail-fast `InitE` / `InitWithOptionsE` + `BootstrapOptions.AppConfig` profile builder.
+- `src/logger/`: `UniLog` facade (`SetCallerSkip(2)`, lock-free `atomic.Pointer` metadata, `SetOnLevelChange`, `-benchmem` benchmarks).
+- `src/config/`: `DistConfig` wrapper (`NewDistributedConfigE`).
+- `src/utils/`: Canonical 12-level types (`ParseLevelStrict`) and `LogWithMetadata`.
+- `src/cgo_bridge/`: UniLog C ABI v2 + embedded `DistConf` C ABI v1 + `errors.c` + Windows VBA message pump.
+- `libunilog/`: Canonical generated shared library and self-contained `libunilog.h`.
+- `unilog/`: Polyglot SDKs (`python/` with `pyproject.toml`, `rust/` `unilog-rs` crate with tracked `Cargo.lock`, `cpp/` C++17 header-only facade, `vba/` Excel module).
+- `scripts/parity-audit.py`: Strict 7-contract ABI & runtime verifier across all 42 exported symbols.
 
-## 🚀 Quick Start (Shared Library)
-
-To use the logger in any language, ensure `libunilog.dll` is in your `PATH` or application directory.
+## 🚀 Quick Start
 
 ```go
 import (
+	toolbox_config "github.com/Bastien-Antigravity/microservice-toolbox/go/pkg/config"
 	unilog "github.com/Bastien-Antigravity/universal-logger/src/bootstrap"
+	unilog_interfaces "github.com/Bastien-Antigravity/universal-logger/src/interfaces"
 )
 
-// Go Native Bootstrap
-cfg, logger := unilog.Init("my-service", "standalone", "standard", "INFO", false, nil)
+ac, err := toolbox_config.LoadConfig("standalone", nil)
+if err != nil {
+	return err
+}
+defer ac.Close()
+
+_, logger, err := unilog.InitWithOptionsE(unilog.BootstrapOptions{
+	Name:            "my-service",
+	LoggerProfile:   "standard",
+	InitialLogLevel: unilog_interfaces.LevelInfo,
+	AppConfig:       ac,
+})
+if err != nil {
+	return err
+}
+defer logger.Close()
 ```
 
-## 📜 Maintenance
-
-This project centralizes operational alignment:
-- **One Engine**: All bug fixes in `Distributed-Config` or `Flexible-Logger` are encapsulated in the DLL.
-- **Standardized Leveling**: Log level parsing and dynamic updates are consistent across all FFI boundaries.
-- **Field Mapping**: Automatically links `Distributed-Config` capabilities to `Flexible-Logger` requirements.
+```bash
+make build-lib          # Build libunilog shared library & self-contained libunilog.h
+make verify-standalone  # Standalone GOWORK=off go vet, build, and -race tests
+make bench              # Run -benchmem Go facade hot-path benchmarks
+make test               # Full Go, Python, C++17, Rust (--locked), and parity-audit suite
+```

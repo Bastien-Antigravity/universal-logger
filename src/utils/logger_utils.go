@@ -1,12 +1,11 @@
 package utils
 
 // =============================================================================
-// ESSENTIAL PROCESS: Logging utilities providing polyglot caller metadata dispatch and facade bridging.
+// ESSENTIAL PROCESS: Logging utilities providing polyglot caller metadata dispatch and facade bridging. Failure policy: Ignore nil logger safely on cold/hot dispatch without panicking.
 //
 // DATA FLOW:
 //   1. Receives explicit caller stack metadata from polyglot CGO bridge.
-//   2. Delegates execution to LogWithCaller preserving filtering, sampling, and alerts.
-//   3. Falls back to standard logging if target does not support caller injection.
+//   2. Delegates execution directly to LogWithCaller preserving filtering, sampling, and alerts.
 //
 // KEY PARAMETERS:
 //   - LogWithMetadata: Injects explicit caller metadata (file, line, function, module).
@@ -31,21 +30,4 @@ func LogWithMetadata(logger Logger, level Level, msg, file, line, function, modu
 		return
 	}
 	logger.LogWithCaller(level, msg, file, line, function, module)
-}
-
-// -----------------------------------------------------------------------------
-
-// Log logs a message at a specific level using the provided logger.
-func Log(logger Logger, level Level, format string, args ...any) {
-	if logger == nil {
-		return
-	}
-	logger.Log(level, format, args...)
-}
-
-// -----------------------------------------------------------------------------
-
-// GetUnderlyingLogger is a helper to access the raw interface (maintained for compatibility/utility).
-func GetUnderlyingLogger(logger Logger) Logger {
-	return logger
 }

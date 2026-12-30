@@ -28,6 +28,7 @@ desktop.ini
 # Rust
 target/
 Cargo.lock
+!unilog/rust/Cargo.lock
 
 # Go
 vendor/
@@ -83,12 +84,13 @@ logs/
 *.so
 *.dSYM
 bin/
-cmd/universal-logger/universal-logger
 unilog/cpp/test_unilog
-unilog/cpp/unilog_cpp
 *.pyc
 .venv/
 .pytest_cache/
+.ruff_cache/
+unilog/python/.pytest_cache/
+unilog/python/.ruff_cache/
 .coverage
 htmlcov/
 unilog/python/unilog/libunilog.h

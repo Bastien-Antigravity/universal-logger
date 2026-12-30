@@ -1,19 +1,24 @@
 //! ESSENTIAL PROCESS:
 //! Rust wrapper crate for universal-logger, providing safe Rust abstractions,
-//! RAII lifecycle (Drop), handle-isolated callbacks, logging macros, metadata management, and C FFI bindings.
+//! RAII lifecycle (Drop), zero-FFI atomic level gating via UniLog_GetLevelPtr,
+//! stack-allocated caller line formatting, handle-isolated callbacks, and C FFI bindings.
+//! Boundary Failure Policy: Fail-Fast returning Err on ABI mismatch, empty app_name,
+//! interior NUL strings, or null CGO handles; clear level_ptr before UniLog_Close on Drop.
 //!
 //! DATA FLOW:
 //! 1. Input: Rust string slices (&str), LogLevel enum values, and metadata maps.
-//! 2. Logic: Converts Rust types to C-compatible pointers and delegates to ffi::UniLog_* C ABI.
-//! 3. Output: Transmits structured logs, flushed buffers, and configuration updates across the FFI frontier.
+//! 2. Logic: Short-circuits suppressed logs via AtomicI32 level_ptr (~1ns), formats line numbers
+//!    on the stack without heap allocation, and delegates active events to ffi::UniLog_*.
+//! 3. Output: Transmits structured logs, flushed buffers, and configuration updates across C ABI v2.
 //!
 //! KEY PARAMETERS:
-//! - app_name: Name identifier for the calling Rust service or client.
+//! - app_name: Non-empty identifier for the calling Rust service or client.
 //! - config_profile: Configuration strategy profile ('standalone', 'service').
-//! - logger_profile: Log sink configuration profile ('devel', 'production').
+//! - logger_profile: Log sink configuration profile ('devel', 'standard', 'async', etc.).
 
 use libc::{c_int, uintptr_t};
 use std::ffi::{CStr, CString};
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 
 mod ffi;
@@ -27,6 +32,31 @@ pub use level::LogLevel;
 
 pub struct UniLog {
     handle: uintptr_t,
+    level_ptr: *const AtomicI32,
+}
+
+// Safety: FacadeSession in Go uses lock-free atomic acquire/release guards and level_ptr
+// points to an aligned C-heap int32 updated atomically for the entire lifetime of handle.
+unsafe impl Send for UniLog {}
+unsafe impl Sync for UniLog {}
+
+//-----------------------------------------------------------------------------------------------
+
+#[inline]
+fn format_line_stack(mut line: u32, buf: &mut [u8; 16]) -> &str {
+    let mut pos = buf.len();
+    if line == 0 {
+        pos -= 1;
+        buf[pos] = b'0';
+    } else {
+        while line > 0 {
+            pos -= 1;
+            buf[pos] = b'0' + (line % 10) as u8;
+            line /= 10;
+        }
+    }
+    // Safety: buf[pos..] contains exclusively ASCII digits '0'..='9'.
+    unsafe { std::str::from_utf8_unchecked(&buf[pos..]) }
 }
 
 //-----------------------------------------------------------------------------------------------
@@ -41,6 +71,10 @@ impl UniLog {
         use_local_notifier: bool,
         config_handle: uintptr_t,
     ) -> Result<Self, String> {
+        if app_name.trim().is_empty() {
+            return Err("app_name must not be empty".to_string());
+        }
+
         // Safety: UniLog_GetABIVersion is a pure constant-returning C ABI probe.
         let abi = unsafe { ffi::UniLog_GetABIVersion() };
         if abi != ffi::UNILOG_ABI_VERSION {
@@ -70,12 +104,27 @@ impl UniLog {
             return Err("Failed to initialize UniLog (Go backend)".to_string());
         }
 
-        Ok(UniLog { handle })
+        // Safety: UniLog_GetLevelPtr returns a valid aligned C-heap int* owned by the session until UniLog_Close.
+        let level_ptr = unsafe { ffi::UniLog_GetLevelPtr(handle) as *const AtomicI32 };
+        Ok(UniLog { handle, level_ptr })
     }
 
     //-----------------------------------------------------------------------------------------------
 
-    /// Logs a message with custom metadata.
+    /// Returns true if the given severity passes the live atomic threshold without crossing CGO.
+    #[inline]
+    pub fn should_log(&self, level: LogLevel) -> bool {
+        if self.level_ptr.is_null() {
+            return true;
+        }
+        // Safety: level_ptr remains valid for the entire lifetime of &self and is nulled before UniLog_Close.
+        let min_level = unsafe { (*self.level_ptr).load(Ordering::Relaxed) };
+        (level as i32) >= min_level
+    }
+
+    //-----------------------------------------------------------------------------------------------
+
+    /// Logs a message with explicit caller metadata, short-circuiting suppressed levels before allocation.
     pub fn log_with_metadata(
         &self,
         level: LogLevel,
@@ -85,6 +134,10 @@ impl UniLog {
         func: &str,
         module: &str,
     ) {
+        if !self.should_log(level) {
+            return;
+        }
+
         let c_msg = CString::new(msg).unwrap_or_default();
         let c_file = CString::new(file).unwrap_or_default();
         let c_line = CString::new(line).unwrap_or_default();
@@ -107,71 +160,125 @@ impl UniLog {
 
     //-----------------------------------------------------------------------------------------------
 
-    /// Convenience logging methods with accurate caller file/line capture.
+    /// Logs a message with stack-formatted u32 line number and zero-FFI level gating.
+    #[inline]
+    pub fn log_loc(
+        &self,
+        level: LogLevel,
+        msg: &str,
+        file: &str,
+        line: u32,
+        func: &str,
+        module: &str,
+    ) {
+        if !self.should_log(level) {
+            return;
+        }
+        let mut buf = [0u8; 16];
+        let line_str = format_line_stack(line, &mut buf);
+        self.log_with_metadata(level, msg, file, line_str, func, module);
+    }
+
+    //-----------------------------------------------------------------------------------------------
+
+    /// Convenience logging methods with accurate caller file/line capture and zero-FFI suppressed gating.
     #[track_caller]
     pub fn info(&self, msg: &str) {
+        if !self.should_log(LogLevel::Info) {
+            return;
+        }
         let loc = std::panic::Location::caller();
-        self.log_with_metadata(LogLevel::Info, msg, loc.file(), &loc.line().to_string(), "info", "rust");
+        self.log_loc(LogLevel::Info, msg, loc.file(), loc.line(), "info", "rust");
     }
 
     #[track_caller]
     pub fn debug(&self, msg: &str) {
+        if !self.should_log(LogLevel::Debug) {
+            return;
+        }
         let loc = std::panic::Location::caller();
-        self.log_with_metadata(LogLevel::Debug, msg, loc.file(), &loc.line().to_string(), "debug", "rust");
+        self.log_loc(LogLevel::Debug, msg, loc.file(), loc.line(), "debug", "rust");
     }
 
     #[track_caller]
     pub fn warning(&self, msg: &str) {
+        if !self.should_log(LogLevel::Warning) {
+            return;
+        }
         let loc = std::panic::Location::caller();
-        self.log_with_metadata(LogLevel::Warning, msg, loc.file(), &loc.line().to_string(), "warning", "rust");
+        self.log_loc(LogLevel::Warning, msg, loc.file(), loc.line(), "warning", "rust");
     }
 
     #[track_caller]
     pub fn error(&self, msg: &str) {
+        if !self.should_log(LogLevel::Error) {
+            return;
+        }
         let loc = std::panic::Location::caller();
-        self.log_with_metadata(LogLevel::Error, msg, loc.file(), &loc.line().to_string(), "error", "rust");
+        self.log_loc(LogLevel::Error, msg, loc.file(), loc.line(), "error", "rust");
     }
 
     #[track_caller]
     pub fn critical(&self, msg: &str) {
+        if !self.should_log(LogLevel::Critical) {
+            return;
+        }
         let loc = std::panic::Location::caller();
-        self.log_with_metadata(LogLevel::Critical, msg, loc.file(), &loc.line().to_string(), "critical", "rust");
+        self.log_loc(LogLevel::Critical, msg, loc.file(), loc.line(), "critical", "rust");
     }
 
     #[track_caller]
     pub fn stream(&self, msg: &str) {
+        if !self.should_log(LogLevel::Stream) {
+            return;
+        }
         let loc = std::panic::Location::caller();
-        self.log_with_metadata(LogLevel::Stream, msg, loc.file(), &loc.line().to_string(), "stream", "rust");
+        self.log_loc(LogLevel::Stream, msg, loc.file(), loc.line(), "stream", "rust");
     }
 
     #[track_caller]
     pub fn logon(&self, msg: &str) {
+        if !self.should_log(LogLevel::Logon) {
+            return;
+        }
         let loc = std::panic::Location::caller();
-        self.log_with_metadata(LogLevel::Logon, msg, loc.file(), &loc.line().to_string(), "logon", "rust");
+        self.log_loc(LogLevel::Logon, msg, loc.file(), loc.line(), "logon", "rust");
     }
 
     #[track_caller]
     pub fn logout(&self, msg: &str) {
+        if !self.should_log(LogLevel::Logout) {
+            return;
+        }
         let loc = std::panic::Location::caller();
-        self.log_with_metadata(LogLevel::Logout, msg, loc.file(), &loc.line().to_string(), "logout", "rust");
+        self.log_loc(LogLevel::Logout, msg, loc.file(), loc.line(), "logout", "rust");
     }
 
     #[track_caller]
     pub fn trade(&self, msg: &str) {
+        if !self.should_log(LogLevel::Trade) {
+            return;
+        }
         let loc = std::panic::Location::caller();
-        self.log_with_metadata(LogLevel::Trade, msg, loc.file(), &loc.line().to_string(), "trade", "rust");
+        self.log_loc(LogLevel::Trade, msg, loc.file(), loc.line(), "trade", "rust");
     }
 
     #[track_caller]
     pub fn schedule(&self, msg: &str) {
+        if !self.should_log(LogLevel::Schedule) {
+            return;
+        }
         let loc = std::panic::Location::caller();
-        self.log_with_metadata(LogLevel::Schedule, msg, loc.file(), &loc.line().to_string(), "schedule", "rust");
+        self.log_loc(LogLevel::Schedule, msg, loc.file(), loc.line(), "schedule", "rust");
     }
 
     #[track_caller]
     pub fn report(&self, msg: &str) {
+        if !self.should_log(LogLevel::Report) {
+            return;
+        }
         let loc = std::panic::Location::caller();
-        self.log_with_metadata(LogLevel::Report, msg, loc.file(), &loc.line().to_string(), "report", "rust");
+        self.log_loc(LogLevel::Report, msg, loc.file(), loc.line(), "report", "rust");
     }
 
     //-----------------------------------------------------------------------------------------------
@@ -314,6 +421,8 @@ impl UniLog {
 
 impl Drop for UniLog {
     fn drop(&mut self) {
+        // Clear level_ptr BEFORE UniLog_Close frees the underlying C-heap level slot.
+        self.level_ptr = std::ptr::null();
         // Close the Go session first so all background callback pumps drain before removing Rust slots.
         // Safety: handle is owned exclusively by this UniLog instance and closed once on Drop.
         unsafe {
@@ -333,224 +442,4 @@ impl Drop for UniLog {
 //-----------------------------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashMap;
-    use std::sync::{Arc, Mutex, Once};
-    use std::time::{Duration, Instant};
-
-    static INIT_TEST_ENV: Once = Once::new();
-
-    fn setup_isolated_test_env() {
-        INIT_TEST_ENV.call_once(|| {
-            let tmp_dir = std::env::temp_dir().join("unilog_rust_test");
-            let log_dir = tmp_dir.join("logs");
-            let _ = std::fs::create_dir_all(&log_dir);
-            let cfg_path = tmp_dir.join("standalone.yaml");
-            let _ = std::fs::write(
-                &cfg_path,
-                "common:\n  name: \"unilog-rust-test\"\n  public_ip: \"127.0.0.1\"\n",
-            );
-            std::env::set_var("CONFIG_PATH", &cfg_path);
-            std::env::set_var("LOG_DIR", &log_dir);
-        });
-    }
-
-    #[test]
-    fn test_log_level_values() {
-        assert_eq!(LogLevel::Debug as i32, 1);
-        assert_eq!(LogLevel::Stream as i32, 2);
-        assert_eq!(LogLevel::Info as i32, 3);
-        assert_eq!(LogLevel::Warning as i32, 9);
-        assert_eq!(LogLevel::Error as i32, 10);
-        assert_eq!(LogLevel::Critical as i32, 11);
-    }
-
-    #[test]
-    fn test_logger_lifecycle() {
-        setup_isolated_test_env();
-        let logger = UniLog::new("rust-test-lifecycle", "standalone", "devel", LogLevel::Info, false, 0)
-            .expect("failed to initialize UniLog in test_logger_lifecycle");
-
-        logger.set_level(LogLevel::Debug);
-        assert_eq!(logger.get_level(), LogLevel::Debug);
-
-        logger.set_level(LogLevel::Warning);
-        assert_eq!(logger.get_level(), LogLevel::Warning);
-    }
-
-    #[test]
-    fn test_metadata_operations() {
-        setup_isolated_test_env();
-        let logger = UniLog::new("rust-test-meta", "standalone", "devel", LogLevel::Debug, false, 0)
-            .expect("failed to initialize UniLog in test_metadata_operations");
-
-        logger.add_metadata("key1", "val1");
-        logger.add_metadata("key2", "val2");
-
-        let mut map = HashMap::new();
-        map.insert("environment".to_string(), "test".to_string());
-        map.insert("subsystem".to_string(), "rust_wrapper".to_string());
-        logger.set_metadata(&map);
-
-        logger.log_with_metadata(
-            LogLevel::Info,
-            "Rust message with caller metadata",
-            "lib.rs",
-            "320",
-            "test_metadata_operations",
-            "unilog::tests",
-        );
-        logger.stream("stream method check");
-        logger.trade("trade method check");
-    }
-
-    #[test]
-    fn test_logging_macros() {
-        setup_isolated_test_env();
-        let logger = UniLog::new("rust-test-macros", "standalone", "devel", LogLevel::Debug, false, 0)
-            .expect("failed to initialize UniLog in test_logging_macros");
-
-        unilog_debug!(logger, "Testing Rust debug macro");
-        unilog_info!(logger, "Testing Rust info macro");
-        unilog_warning!(logger, "Testing Rust warning macro");
-        unilog_error!(logger, "Testing Rust error macro");
-        unilog_critical!(logger, "Testing Rust critical macro");
-        unilog_logon!(logger, "Testing Rust logon macro");
-        unilog_logout!(logger, "Testing Rust logout macro");
-        unilog_schedule!(logger, "Testing Rust schedule macro");
-        unilog_report!(logger, "Testing Rust report macro");
-    }
-
-    #[test]
-    fn test_config_operations() {
-        setup_isolated_test_env();
-        let logger = UniLog::new("rust-test-config", "standalone", "devel", LogLevel::Info, false, 0)
-            .expect("failed to initialize UniLog in test_config_operations");
-
-        logger.set_config("rust_section", "my_key", "my_value");
-        let val = logger.get_config("rust_section", "my_key");
-        assert_eq!(val, Some("my_value".to_string()));
-
-        let missing = logger.get_config("rust_section", "non_existent");
-        assert_eq!(missing, None);
-    }
-
-    #[test]
-    fn test_flush_and_try_set_config() {
-        setup_isolated_test_env();
-        let logger = UniLog::new("rust-test-flush", "standalone", "devel", LogLevel::Info, false, 0)
-            .expect("failed to initialize UniLog in test_flush_and_try_set_config");
-
-        logger
-            .try_set_config("rust_ex", "status", "ok")
-            .expect("try_set_config should succeed");
-        assert_eq!(
-            logger.get_config("rust_ex", "status"),
-            Some("ok".to_string())
-        );
-        assert!(
-            logger.try_set_config("bad\0sec", "k", "v").is_err(),
-            "interior NUL must return Err"
-        );
-
-        logger.info("flush verification message");
-        logger.flush().expect("flush should succeed");
-    }
-
-    #[test]
-    fn test_multi_instance_isolated_callbacks_and_drop() {
-        setup_isolated_test_env();
-        let logger_a = UniLog::new("rust-cb-a", "standalone", "devel", LogLevel::Info, false, 0)
-            .expect("failed to init logger_a");
-        let logger_b = UniLog::new("rust-cb-b", "standalone", "devel", LogLevel::Info, false, 0)
-            .expect("failed to init logger_b");
-
-        let events_a: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-        let events_b: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
-
-        let ea = Arc::clone(&events_a);
-        logger_a.on_config_update(move |payload| {
-            ea.lock().unwrap().push(payload);
-        });
-
-        let eb = Arc::clone(&events_b);
-        logger_b.on_config_update(move |payload| {
-            eb.lock().unwrap().push(payload);
-        });
-
-        logger_a
-            .try_set_config("iso_a", "token", "only_a")
-            .expect("set_config on A");
-        logger_b
-            .try_set_config("iso_b", "token", "only_b")
-            .expect("set_config on B");
-
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < deadline {
-            let a_ok = events_a
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|s| s.contains("only_a"));
-            let b_ok = events_b
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|s| s.contains("only_b"));
-            if a_ok && b_ok {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-
-        {
-            let a_vals = events_a.lock().unwrap();
-            let b_vals = events_b.lock().unwrap();
-            assert!(a_vals.iter().any(|s| s.contains("only_a")), "logger_a missed update");
-            assert!(a_vals.iter().all(|s| !s.contains("only_b")), "logger_a received logger_b event");
-            assert!(b_vals.iter().any(|s| s.contains("only_b")), "logger_b missed update");
-            assert!(b_vals.iter().all(|s| !s.contains("only_a")), "logger_b received logger_a event");
-        }
-
-        // Dropping logger_a must NOT clear logger_b's callback registration
-        drop(logger_a);
-
-        logger_b
-            .try_set_config("iso_b", "after_drop", "still_alive")
-            .expect("set_config on B after dropping A");
-
-        let deadline2 = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < deadline2 {
-            if events_b
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|s| s.contains("still_alive"))
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(
-            events_b
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|s| s.contains("still_alive")),
-            "logger_b callback stopped firing after logger_a dropped"
-        );
-
-        // Verify panicking callback is safely caught across the C ABI boundary
-        let logger_panic = UniLog::new("rust-cb-panic", "standalone", "devel", LogLevel::Info, false, 0)
-            .expect("failed to init logger_panic");
-        logger_panic.on_config_update(|_payload| {
-            panic!("intentional test panic inside FFI callback");
-        });
-        logger_panic
-            .try_set_config("panic_sec", "k", "v")
-            .expect("set_config on panic logger");
-        std::thread::sleep(Duration::from_millis(100));
-        logger_panic.flush().expect("logger remains healthy after caught callback panic");
-    }
-}
+mod tests;

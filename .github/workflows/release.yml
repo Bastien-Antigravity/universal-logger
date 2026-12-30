@@ -1,10 +1,11 @@
 # [FLEET-ARCHITECT] Fleet Polyglot Release
-# Sync-ID: 2026-05-11-GLOBAL-001
+# Sync-ID: 2026-12-30-UNILOG-004
 name: Fleet Release
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
 
 env:
   GOPRIVATE: 'github.com/Bastien-Antigravity/*'
@@ -15,13 +16,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify Tag & Version Parity
+      - name: Verify Tag & Polyglot Version Parity
         shell: bash
         run: |
           if [ ! -f VERSION.txt ]; then
@@ -33,95 +35,134 @@ jobs:
             echo "ERROR: VERSION.txt is empty!" >&2
             exit 1
           fi
-          EXPECTED_TAG="v${VERSION}"
-          if [ "${GITHUB_REF_NAME}" != "${EXPECTED_TAG}" ]; then
-            echo "ERROR: Release tag '${GITHUB_REF_NAME}' does not match VERSION.txt ('${VERSION}', expected '${EXPECTED_TAG}')" >&2
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            EXPECTED_TAG="v${VERSION}"
+            if [ "${GITHUB_REF_NAME}" != "${EXPECTED_TAG}" ]; then
+              echo "ERROR: Release tag '${GITHUB_REF_NAME}' does not match VERSION.txt ('${VERSION}', expected '${EXPECTED_TAG}')" >&2
+              exit 1
+            fi
+          fi
+          if ! grep -Eq "^version[[:space:]]*=[[:space:]]*\"${VERSION}\"" unilog/rust/Cargo.toml; then
+            echo "ERROR: unilog/rust/Cargo.toml version does not match VERSION.txt (${VERSION})" >&2
+            exit 1
+          fi
+          if ! grep -Eq "^version[[:space:]]*=[[:space:]]*\"${VERSION}\"" unilog/python/pyproject.toml; then
+            echo "ERROR: unilog/python/pyproject.toml version does not match VERSION.txt (${VERSION})" >&2
             exit 1
           fi
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          echo "Release version verified: $VERSION (tag: $GITHUB_REF_NAME)"
+          echo "Release version verified: $VERSION (event: $GITHUB_EVENT_NAME, ref: $GITHUB_REF_NAME)"
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.26.12'
+          go-version-file: 'go.mod'
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
-      - name: Resolve Sibling Dependencies
-        shell: bash
-        run: |
-          if [ -f "go.mod" ]; then
-            dropped_replace=false
-            while IFS= read -r line; do
-              target=$(echo "$line" | awk '{print $NF}')
-              mod=$(echo "$line" | awk '{print $1}')
-              repo_dir=$(basename "$target")
-              if [ ! -d "$target" ]; then
-                echo "Cloning missing sibling dependency: $repo_dir into $target..."
-                git clone --depth 1 "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/Bastien-Antigravity/$repo_dir.git" "$target" 2>/dev/null || true
-              fi
-              if [ ! -d "$target" ]; then
-                echo "Target $target still missing, dropping replace directive for $mod"
-                go mod edit -dropreplace "$mod"
-                dropped_replace=true
-              fi
-            done < <(grep -E '=> \.\./' go.mod || true)
-            if [ "$dropped_replace" = true ]; then
-              GOWORK=off go mod tidy
-            fi
-          fi
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          cache-workspaces: unilog/rust
 
-      - name: Build Shared Libraries
+      - name: Configure Private Go Module Auth & Verify Lockfile
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.FLEET_ACCESS_TOKEN }}
+        run: |
+          if [ -n "$GH_TOKEN" ]; then
+            git config --global url."https://x-access-token:${GH_TOKEN}@github.com/Bastien-Antigravity/".insteadOf "https://github.com/Bastien-Antigravity/"
+          fi
+          GOWORK=off go mod download
+          GOWORK=off go mod verify
+
+      - name: Build Shared Library (libunilog)
         shell: bash
         run: |
-          case "${{ runner.os }}" in
-            macOS)   LIB_EXT="dylib" ;;
-            Windows) LIB_EXT="dll" ;;
-            *)       LIB_EXT="so" ;;
-          esac
           mkdir -p libunilog
-          GOWORK=off go build -buildmode=c-shared -o "libunilog/libunilog.${LIB_EXT}" ./src/cgo_bridge
           if [ "${{ runner.os }}" = "macOS" ]; then
+            GOWORK=off CGO_ENABLED=1 go build -buildmode=c-shared -o libunilog/libunilog.dylib ./src/cgo_bridge
             install_name_tool -id @rpath/libunilog.dylib libunilog/libunilog.dylib 2>/dev/null || true
+            test -f libunilog/libunilog.dylib
+          elif [ "${{ runner.os }}" = "Windows" ]; then
+            if [ -x "/c/mingw64/bin/g++.exe" ]; then
+              MINGW_BIN="/c/mingw64/bin"
+            else
+              MINGW_BIN="/c/msys64/mingw64/bin"
+            fi
+            export PATH="${MINGW_BIN}:${PATH}"
+            echo "$(cygpath -w "${MINGW_BIN}")" >> "$GITHUB_PATH"
+            echo "MINGW_BIN=${MINGW_BIN}" >> "$GITHUB_ENV"
+            EXTRA_CGO_LDFLAGS="-static-libgcc -static-libstdc++ -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic"
+            GOWORK=off CGO_ENABLED=1 CC="${MINGW_BIN}/gcc.exe" CGO_LDFLAGS="${EXTRA_CGO_LDFLAGS}" \
+              go build -buildmode=c-shared -ldflags="-extldflags '${EXTRA_CGO_LDFLAGS}'" -o libunilog/libunilog.dll ./src/cgo_bridge
+            objdump -p libunilog/libunilog.dll | grep "DLL Name:" || true
+            if command -v gendef >/dev/null 2>&1; then
+              gendef - libunilog/libunilog.dll > libunilog/libunilog.def
+              "${MINGW_BIN}/dlltool.exe" -d libunilog/libunilog.def -l libunilog/unilog.lib -D libunilog.dll
+              rm -f libunilog/libunilog.def
+            fi
+            WIN_LIB_DIR=$(cygpath -w "$PWD/libunilog")
+            echo "${WIN_LIB_DIR}" >> "$GITHUB_PATH"
+            test -f libunilog/libunilog.dll
+          else
+            GOWORK=off CGO_ENABLED=1 CGO_CFLAGS="-D_GNU_SOURCE -std=gnu11" \
+              go build -buildmode=c-shared -o libunilog/libunilog.so ./src/cgo_bridge
+            test -f libunilog/libunilog.so
           fi
-          test -f "libunilog/libunilog.${LIB_EXT}"
-          test -f "libunilog/libunilog.h"
-          GOWORK=off go build ./...
-
-      - name: Package Python SDK
-        shell: bash
-        run: |
-          case "${{ runner.os }}" in
-            macOS)   LIB_EXT="dylib" ;;
-            Windows) LIB_EXT="dll" ;;
-            *)       LIB_EXT="so" ;;
-          esac
-          PYTHON_DIRS=$(find . -maxdepth 3 \( -name "pyproject.toml" -o -name "setup.py" \) -not -path "*/.*" -exec dirname {} \; | sort -u)
-          if [ -z "$PYTHON_DIRS" ]; then
-            echo "ERROR: No Python packages found!" >&2
+          test -f libunilog/libunilog.h
+          if grep -qE '^\s*#\s*include\s+"' libunilog/libunilog.h; then
+            echo "ERROR: libunilog/libunilog.h contains non-system local #include" >&2
             exit 1
           fi
-          cp -f "libunilog/libunilog.${LIB_EXT}" unilog/python/unilog/
-          cp -f libunilog/*.h unilog/python/unilog/
-          PLAT_TAG=$(python -c "import sysconfig; print(sysconfig.get_platform().replace('-', '_').replace('.', '_'))")
-          for dir in $PYTHON_DIRS; do
-            echo "--- Packaging Python SDK in $dir (platform: $PLAT_TAG) ---"
-            cd "$dir"
-            python -m pip install --upgrade pip build setuptools wheel
-            python -m build --wheel -C--build-option="--plat-name=${PLAT_TAG}"
-            cd - > /dev/null
-          done
+          GOWORK=off go build ./...
 
-      - name: Run Unit & Import Smoke Tests
+      - name: Package Python SDK Wheel
         shell: bash
         run: |
-          GOWORK=off go test ./src/logger ./src/utils
+          case "${{ runner.os }}" in
+            macOS)   LIB_EXT="dylib" ;;
+            Windows) LIB_EXT="dll" ;;
+            *)       LIB_EXT="so" ;;
+          esac
+          cp -f "libunilog/libunilog.${LIB_EXT}" unilog/python/unilog/
+          cp -f libunilog/libunilog.h unilog/python/unilog/
+          PLAT_TAG=$(python -c "import sysconfig; print(sysconfig.get_platform().replace('-', '_').replace('.', '_'))")
+          (
+            cd unilog/python
+            python -m pip install --upgrade pip build setuptools wheel
+            python -m build --wheel -C--build-option="--plat-name=${PLAT_TAG}"
+          )
+
+      - name: Verify Full 4-Language Release Suite & Parity Audit
+        shell: bash
+        run: |
+          GOWORK=off go vet ./...
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            GOWORK=off go test -count=1 ./...
+          else
+            GOWORK=off go test -race -count=1 ./...
+          fi
+
+          python -m pip install --upgrade pytest ruff
           python -m pip install --force-reinstall unilog/python/dist/*.whl
-          python -c "from unilog import UniLog, LogLevel; print('unilog import smoke OK')"
+          ruff check --select F401,F811,F821,F841 unilog/python scripts/parity-audit.py
+          python -m pytest -v unilog/python
+          python scripts/parity-audit.py
+
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            "${MINGW_BIN}/g++.exe" -std=c++17 -Wall -Wextra -Wno-unused-function -Ilibunilog unilog/cpp/test_unilog.cpp -o unilog/cpp/test_unilog.exe -Llibunilog -lunilog
+            ./unilog/cpp/test_unilog.exe
+            if [ -f libunilog/unilog.lib ]; then
+              LIBUNILOG_DIR="$PWD/libunilog" cargo test --manifest-path unilog/rust/Cargo.toml --locked
+            fi
+          else
+            make -C unilog/cpp clean test
+            LIBUNILOG_DIR="$PWD/libunilog" cargo test --manifest-path unilog/rust/Cargo.toml --locked
+          fi
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -132,6 +173,7 @@ jobs:
             libunilog/*.so
             libunilog/*.dll
             libunilog/*.dylib
+            libunilog/*.lib
             libunilog/*.h
 
   release:
