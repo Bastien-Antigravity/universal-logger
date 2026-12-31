@@ -4,8 +4,8 @@ go 1.26.12
 
 require (
 	github.com/Bastien-Antigravity/distributed-config v0.0.2-0.20261229081609-6b8a44b53b76
-	github.com/Bastien-Antigravity/flexible-logger v0.0.2-0.20261230185856-786078500a95
-	github.com/Bastien-Antigravity/microservice-toolbox v0.0.2-0.20261230190012-63da3ced817a
+	github.com/Bastien-Antigravity/flexible-logger v0.0.2-0.20261231091552-79c1072fa5e4
+	github.com/Bastien-Antigravity/microservice-toolbox v0.0.2-0.20261231091750-7e79c5a8b3b7
 	github.com/Bastien-Antigravity/safe-socket v0.0.2-0.20261229081329-9128ccc48bf3
 )
 
