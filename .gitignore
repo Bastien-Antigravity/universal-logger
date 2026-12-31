@@ -1,0 +1,97 @@
+# 🌍 Bastien-Antigravity Global GitIgnore Template
+# Purpose: Unified noise-reduction across the fleet.
+
+# --- System Files ---
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+desktop.ini
+
+# --- IDEs & Editors ---
+.vscode/
+!.vscode/settings.json
+!.vscode/launch.json
+!.vscode/tasks.json
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
+*~
+.fleet/
+.helix/
+
+# --- Build & Dependency Artifacts ---
+# Rust
+target/
+Cargo.lock
+!unilog/rust/Cargo.lock
+
+# Go
+vendor/
+go.work
+go.work.sum
+__debug_bin
+*.test
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.env
+.venv
+env/
+venv/
+build/
+dist/
+*.egg-info/
+
+# C++
+build/
+bin/
+obj/
+*.o
+*.a
+*.so
+*.out
+
+# --- Secrets & Config ---
+.env*
+!.env.example
+*.pem
+*.key
+*.cert
+secrets.yaml
+
+# --- Project Specific Noise ---
+zzz_memo
+*.bak
+*.tmp
+temp/
+
+# Chroma DB
+.chroma_db*
+
+# --- Standard Ecosystem Protections ---
+*.log
+logs/
+**/logs/
+*.dylib
+*.dll
+*.so
+*.dSYM
+bin/
+unilog/cpp/test_unilog
+*.pyc
+.venv/
+.pytest_cache/
+.ruff_cache/
+unilog/python/.pytest_cache/
+unilog/python/.ruff_cache/
+.coverage
+htmlcov/
+unilog/python/unilog/libunilog.h
+unilog/python/VERSION.txt
